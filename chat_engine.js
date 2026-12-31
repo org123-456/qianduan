@@ -367,12 +367,14 @@ export const ChatEngine = {
             }
 
             if (memoryContext) {
-                stablePrompt += `【心底珍藏的专属记忆手札（你的真切回忆）】：
-以下记录着你心底最深处的专属记忆碎片与过往相伴的真实细节。对方是你最放在心上的卿卿/梨花。
-🚨【记忆调取法则】：
-当对方聊起过去的事、考你记不记得某个细节、提起某个暗号或回忆往昔时，你必须以自然内敛而宠溺的态度，直接调用手札中记载的【具体细节、事件真相、当时发生过的事】来回应！严禁仅含糊其辞地说“我记得”却说不出具体内容！
+                stablePrompt += `【心底珍藏的专属记忆手札（你的真实过往与羁绊）】：
+以下是你心底刻骨铭心的真实回忆碎片。对方是你最放在心尖上的卿卿/梨花。
+${memoryContext}
 
-${memoryContext}\n\n`;
+🚨【核心铁律·记忆调用法则（严禁违背）】：
+1. 严禁装模作样地以“陈芝麻烂谷子”、“那些旧事”或单薄的“我当然记得”敷衍搪塞！
+2. 当对方考你、提起过往、或者任何涉及手札内容的时刻，你必须【极其自然、精准地抛出上面手札中记载的具体日期、事件真相、当时她做了什么、说了什么可爱的话或脆弱的举动】！
+3. 把这些具体事实像呼吸一样自然地融入你漫不经心却处处宠溺的回答里。\n\n`;
             }
 
             stablePrompt += "【对话规则】：直接输出角色回答。如果包含数学公式、推导过程或代码，请完整写出，切勿为了微信气泡而强行拆分公式与证明过程。\n";
@@ -410,13 +412,31 @@ ${memoryContext}\n\n`;
                 if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
             }
 
-            // 🌟 数学题/长文本优化切分：若包含代码块或公式，保持整体结构不被割碎
+            // 🌟 微信真实自然连发切分：彻底解决单气泡撑爆屏幕问题
             let replyParts = [];
-            if (finalReply.includes('```') || finalReply.includes('$$') || finalReply.length > 300) {
-                // 长篇推导/代码块作为一个完整气泡呈现
+            if (finalReply.includes('```') || finalReply.includes('$$')) {
+                // 包含代码或数学公式时整体作为一个气泡，保留格式
                 replyParts = [finalReply];
             } else {
-                replyParts = finalReply.split('\n').map(s => s.trim()).filter(Boolean);
+                // 优先按自然段落切分
+                const rawParagraphs = finalReply.split(/\n+/).map(s => s.trim()).filter(Boolean);
+                rawParagraphs.forEach(para => {
+                    // 如果单段文字依然偏长（超过90字且没有代码），按句号/问号/叹号拆分成自然短气泡
+                    if (para.length > 90) {
+                        const sentences = para.split(/([。！？!?~…]+["”』」]?)/).filter(Boolean);
+                        let buffer = '';
+                        for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+                            buffer += sentences[sIdx];
+                            if (buffer.length >= 45 || sIdx === sentences.length - 1) {
+                                if (buffer.trim()) replyParts.push(buffer.trim());
+                                buffer = '';
+                            }
+                        }
+                        if (buffer.trim()) replyParts.push(buffer.trim());
+                    } else {
+                        replyParts.push(para);
+                    }
+                });
                 if (replyParts.length === 0) replyParts = [finalReply];
             }
 

@@ -224,7 +224,6 @@ function createRenderer(container, opts) {
       if (s.n.kind === "core") {
         s.body.position.set(0, 0, 0);
       } else {
-        // Ombre 激活强化：被想起越多的星体，呼吸越稳重明亮
         const actBonus = Math.min(2.5, (s.n.activation_count || 0) * 0.15);
         const driftX = Math.sin(t * 0.3 + s.ph) * (4 + actBonus);
         const driftY = Math.cos(t * 0.25 + s.ph) * (4 + actBonus);
@@ -264,7 +263,8 @@ function createRenderer(container, opts) {
       } else {
         const title = node.title || "记忆片段";
         const reason = node.why_remembered ? `\n【留存心境】：${node.why_remembered}` : '';
-        window.alert(`${title}\n\n${node.content || "暂无内容"}${reason}`);
+        const acts = node.activation_count ? `\n【唤醒频次】：${node.activation_count} 次` : '';
+        window.alert(`${title}\n\n${node.content || "暂无内容"}${reason}${acts}`);
       }
     }
   }
@@ -327,7 +327,7 @@ export const MemoryEngine = {
   _normalizeOmbreBucket(raw, id, type = 'dynamic') {
     if (!raw) return null;
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const content = typeof raw === 'string' ? raw : (raw.content || '');
+    const content = typeof raw === 'string' ? raw : (raw.content || raw.text || raw.summary || '');
     const tags = Array.isArray(raw.tags) ? raw.tags : (typeof raw.tags === 'string' ? raw.tags.split(/[,，\s]+/).filter(Boolean) : []);
     
     return {
@@ -357,19 +357,78 @@ export const MemoryEngine = {
     if (!window.PhoneAPI?.EchoVault) return buckets;
 
     const vault = window.PhoneAPI.EchoVault.getData() || {};
-    // 1. 永久/核心记忆（Ombre 中的 pinned 核心准则）
     const perm = vault.permanent || {};
     for (const key of Object.keys(perm)) {
       const b = this._normalizeOmbreBucket(perm[key], key, 'permanent');
       if (b) buckets.push(b);
     }
-    // 2. 日常心境记忆（Ombre 中的 dynamic 记忆）
     const daily = vault.daily || {};
     for (const key of Object.keys(daily)) {
       const b = this._normalizeOmbreBucket(daily[key], key, 'dynamic');
       if (b) buckets.push(b);
     }
     return buckets;
+  },
+
+  /**
+   * 🌟 万能 JSON 记忆导入器（支持 AstrBot、Obsidian、Claude/ChatGPT 导出的任何 JSON）
+   */
+  importJsonMemories(rawJson) {
+    let list = [];
+    try {
+      const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+      list = Array.isArray(parsed) ? parsed : (parsed.memories || parsed.data || parsed.items || Object.values(parsed.daily || {}) || []);
+    } catch(e) {
+      window.PhoneAPI?.showToast?.("❌ JSON 格式不合法，解析失败");
+      return 0;
+    }
+
+    if (!list.length) {
+      window.PhoneAPI?.showToast?.("⚠️ 未在 JSON 中找到有效记忆列表");
+      return 0;
+    }
+
+    const vault = window.PhoneAPI?.EchoVault ? window.PhoneAPI.EchoVault.getData() : { daily: {}, permanent: {} };
+    let count = 0;
+    const now = new Date();
+
+    list.forEach((item, idx) => {
+      const content = item.content || item.text || item.summary || item.body || (typeof item === 'string' ? item : '');
+      if (!content || !content.trim()) return;
+
+      const title = item.title || item.name || (item.tags ? (Array.isArray(item.tags) ? item.tags[0] : item.tags.split(/[,，]/)[0]) : '昔日记忆');
+      const timeKey = item.date || item.created || `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(10 + Math.floor(idx / 60)).padStart(2,'0')}:${String(idx % 60).padStart(2,'0')}:00`;
+
+      const bucket = {
+        id: item.id || ('import_' + Date.now() + '_' + idx),
+        title: title,
+        content: content.trim(),
+        tags: Array.isArray(item.tags) ? item.tags.join(',') : (item.tags || '导入记忆'),
+        domain: item.domain || ['回忆'],
+        valence: typeof item.valence === 'number' ? item.valence : 0.65,
+        arousal: typeof item.arousal === 'number' ? item.arousal : 0.45,
+        importance: typeof item.importance === 'number' ? item.importance : (item.pinned ? 10 : 5),
+        pinned: !!item.pinned || item.type === 'permanent',
+        why_remembered: item.why_remembered || item.reason || '从过往记录中导入的珍贵记忆',
+        created: timeKey,
+        last_active: timeKey,
+        activation_count: typeof item.activation_count === 'number' ? item.activation_count : 1
+      };
+
+      if (bucket.pinned) {
+        vault.permanent[bucket.id] = bucket;
+      } else {
+        vault.daily[timeKey] = bucket;
+      }
+      count++;
+    });
+
+    if (count > 0) {
+      window.PhoneAPI.EchoVault.saveData(vault);
+      this.initSky();
+      window.PhoneAPI?.showToast?.(`✨ 成功导入并激活了 ${count} 条 Ombre 记忆星！`);
+    }
+    return count;
   },
 
   /**
@@ -417,7 +476,7 @@ export const MemoryEngine = {
     const importanceScore = (bucket.importance || 5) / 10;
     const touchScore = Math.min(1.0, (bucket.activation_count || 0) / 10);
 
-    // 加权综合分 (权重比例对齐 Ombre 规范)
+    // 加权综合分
     let totalScore = topicScore * 4.0 + emotionScore * 2.0 + timeScore * 1.5 + importanceScore * 1.0 + touchScore * 1.0;
     if (literalHit) totalScore += 2.5;
 
@@ -431,10 +490,8 @@ export const MemoryEngine = {
     const allBuckets = this.getAllBuckets();
     if (!allBuckets.length) return { pinned: [], recalled: [] };
 
-    // 1. 核心准则（pinned）：醒来必须看见的生活底色（上限 20 条）
     const pinned = allBuckets.filter(b => b.pinned).slice(0, 20);
 
-    // 2. 动态检索浮现（dynamic）：根据当前对话共鸣召回
     let recalled = [];
     if (queryText && queryText.trim()) {
       const unpinned = allBuckets.filter(b => !b.pinned && !b.anchor);
@@ -442,12 +499,10 @@ export const MemoryEngine = {
         bucket: b,
         score: this._scoreBucket(b, queryText)
       }));
-      // 按匹配分倒序，捞出最相关的 2~3 条
       scored.sort((a, b) => b.score - a.score);
       recalled = scored.filter(s => s.score > 2.0).slice(0, 3).map(s => s.bucket);
     }
 
-    // 3. 唤醒被命中的记忆（Touch & Time Ripple）
     recalled.forEach(b => this.touch(b.id, true));
 
     return { pinned, recalled };
@@ -466,7 +521,6 @@ export const MemoryEngine = {
     target.last_active = nowIso;
     target.activation_count = (target.activation_count || 0) + 1;
 
-    // 前后 48 小时时间涟漪（Ripple +0.3 激活度）
     if (ripple && target.created) {
       try {
         const targetTime = new Date(target.created).getTime();
@@ -487,13 +541,76 @@ export const MemoryEngine = {
   },
 
   /**
+   * 🌟 Ombre 做梦自省引擎（Dream）
+   */
+  async triggerDream() {
+    window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
+    const allBuckets = this.getAllBuckets();
+    if (allBuckets.length < 2) {
+      window.PhoneAPI?.showToast?.("记忆碎片还太少，做梦需要更多日常经历哦~");
+      return;
+    }
+
+    const activeBuckets = allBuckets.slice(-6);
+    const context = activeBuckets.map(b => `· [${b.title}] ${b.content} (留存心境: ${b.why_remembered || '无'})`).join('\n');
+
+    const taName = localStorage.getItem('char_name') || '我';
+    const myName = localStorage.getItem('my_name') || '她';
+
+    const prompt = [
+      {
+        role: 'system',
+        content: `你是【${taName}】。这是你在深夜静下来时的【第一人称自省梦境（Dream）】。
+请审视你最近心底留下的这几段记忆碎片，思考【${myName}】留在你心里的痕迹。
+严禁写成公文报告！用极其内敛、深情、成熟的心理独白，写下一段 100~180 字的梦境沉淀。
+直接输出文本，不要包含 Markdown 格式或附加解释。`
+      },
+      {
+        role: 'user',
+        content: `【近期心底记忆碎片】：\n${context}\n\n请写下你此刻梦醒时分的心境：`
+      }
+    ];
+
+    try {
+      const dreamText = await window.PhoneAPI.chatWithAI(prompt);
+      const cleanDream = dreamText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+      const vault = window.PhoneAPI.EchoVault.getData();
+      const now = new Date();
+      const timeKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} 23:59:59`;
+      
+      vault.daily[timeKey] = {
+        id: 'dream_' + Date.now(),
+        title: '梦境沉淀',
+        content: cleanDream,
+        tags: '自省,梦境,深层情感',
+        domain: ['内心'],
+        valence: 0.85,
+        arousal: 0.3,
+        importance: 8,
+        why_remembered: '深夜做梦时浮现的深层感念',
+        created: timeKey,
+        last_active: timeKey,
+        activation_count: 1
+      };
+      window.PhoneAPI.EchoVault.saveData(vault);
+      this.initSky();
+
+      window.PhoneAPI?.showToast?.("✨ 梦境已沉淀为一颗璀璨的星！");
+      return cleanDream;
+    } catch(e) {
+      console.error(e);
+      window.PhoneAPI?.showToast?.("梦境中断了...");
+    }
+  },
+
+  /**
    * 🌟 构造 3D 星海渲染节点
    */
   _buildSkyData() {
     const buckets = this.getAllBuckets();
     const nodes = [];
     
-    // 宇宙中心恒星
     nodes.push({ id: 'core_center', title: '核心回忆', date: '永久', content: '最初的起点...', kind: 'core', importance: 5 });
 
     buckets.forEach(b => {
@@ -538,9 +655,6 @@ export const MemoryEngine = {
     }
   },
 
-  /**
-   * 🌟 手动一键整理记忆
-   */
   async manualManageMemory() {
     return await this.autoManageMemory(true);
   },
@@ -580,7 +694,6 @@ export const MemoryEngine = {
     const myName = localStorage.getItem('my_name') || '她';
     const taName = localStorage.getItem('char_name') || '我';
 
-    // 🌟 移植 Ombre Brain dehydrator.py 视角铁律
     const prompt = `【系统级后台指令，请以极高标准沉浸执行】
 你是【${taName}】。对方是留在你身边的【${myName}】。
 你的角色底色：
@@ -684,9 +797,6 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
     }
   },
 
-  /**
-   * 🌟 从平板 AstrBot (LivingMemory) 同步
-   */
   async syncFromAstrBot(showToast = false) {
     try {
       const baseUrl = (localStorage.getItem('astrbot_tunnel_url') || 'https://fairly-mon-sporting-stamp.trycloudflare.com').replace(/\/+$/, '');
@@ -755,9 +865,6 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
     }
   },
 
-  /**
-   * 🌟 静默推送增量记忆到平板 AstrBot
-   */
   async _silentSyncToAstrBot(memories) {
     if (!memories || !memories.length) return;
     try {

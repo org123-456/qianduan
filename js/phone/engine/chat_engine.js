@@ -319,6 +319,59 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
+            // 🌟 动态检索并注入心底真实手札记忆（EchoVault / LivingMemory）
+            let memoryContext = '';
+            try {
+                if (window.PhoneAPI?.EchoVault) {
+                    const vaultData = window.PhoneAPI.EchoVault.getData() || {};
+                    const permEntries = Object.entries(vaultData.permanent || {});
+                    const dailyEntries = Object.entries(vaultData.daily || {});
+                    const gathered = [];
+
+                    // 1. 永恒核心记忆（全部常驻）
+                    permEntries.forEach(([key, val]) => {
+                        const content = typeof val === 'object' ? (val.content || '') : String(val);
+                        if (content) gathered.push(`【永恒核心记忆·${val.tags || key}】\n${content}`);
+                    });
+
+                    // 2. 真实生活手札：优先关键词匹配，其余按最新倒序兜底常驻
+                    const recentUserText = chatItems.filter(i => i.sender === 'me').slice(-3).map(i => i.content).join(' ');
+                    const searchWords = recentUserText.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
+
+                    const matchedDaily = [];
+                    const otherDaily = [];
+
+                    dailyEntries.forEach(([timeKey, val]) => {
+                        const content = val.content || '';
+                        const tags = val.tags || '';
+                        const isMatch = searchWords.length > 0 && searchWords.some(w => content.includes(w) || tags.includes(w) || timeKey.includes(w));
+                        const entryStr = `【记录时间: ${timeKey} | 标签: ${tags}】\n${content}`;
+                        if (isMatch) matchedDaily.push(entryStr);
+                        else otherDaily.push(entryStr);
+                    });
+
+                    const chosenDaily = [...matchedDaily, ...otherDaily.slice(-25)].slice(0, 35);
+                    gathered.push(...chosenDaily);
+
+                    if (gathered.length > 0) {
+                        memoryContext = gathered.join('\n\n');
+                    }
+                }
+            } catch (memErr) {
+                console.warn('记忆库注入异常:', memErr);
+            }
+
+            if (memoryContext) {
+                stablePrompt += `【心底珍藏的专属记忆手札（你与她共同经历的真实过往）】：
+以下记录着你心底最深处的专属记忆碎片。对方是你最放在心尖上的卿卿/梨花。
+${memoryContext}
+
+🚨【绝对记忆调用铁律（严禁违背）】：
+1. 绝对严禁使用“陈芝麻烂谷子”、“那些旧事”或轻飘飘的“我当然记得”这种含糊空洞的话搪塞！
+2. 只要对方考你、提起过去、或者你主动回忆往昔，你必须【精准、自然地抛出上方手札中记录的具体事件、具体日期、当时她做了什么傻事或可爱的事】！
+3. 把这些具体事实像呼吸一样自然地融进你成熟内敛又宠溺的语气里。\n\n`;
+            }
+
             stablePrompt += "【对话规则】：直接输出角色回答。如果包含数学公式、推导过程或代码，请完整写出，切勿为了微信气泡而强行拆分公式与证明过程。\n";
 
             stablePrompt += `【读心术机制（心声法则）】：
@@ -354,13 +407,30 @@ export const ChatEngine = {
                 if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
             }
 
-            // 🌟 数学题/长文本优化切分：若包含代码块或公式，保持整体结构不被割碎
+            // 🌟 微信真实自然连发切分：彻底解决单气泡撑爆屏幕遮挡输入框
             let replyParts = [];
-            if (finalReply.includes('```') || finalReply.includes('$$') || finalReply.length > 300) {
-                // 长篇推导/代码块作为一个完整气泡呈现
+            if (finalReply.includes('```') || finalReply.includes('$$')) {
                 replyParts = [finalReply];
             } else {
-                replyParts = finalReply.split('\n').map(s => s.trim()).filter(Boolean);
+                // 按换行或整段拆分，长段按句号等标点拆分成 2~4 个舒展自然的微信短气泡
+                const rawParagraphs = finalReply.split(/[\n\r]+/).map(s => s.trim()).filter(Boolean);
+                rawParagraphs.forEach(para => {
+                    if (para.length > 60) {
+                        const segments = para.match(/[^。！？!?~…]+[。！？!?~…]*["”』」]?/g) || [para];
+                        let buf = '';
+                        segments.forEach(seg => {
+                            if ((buf + seg).length > 65 && buf.length > 0) {
+                                replyParts.push(buf.trim());
+                                buf = seg;
+                            } else {
+                                buf += seg;
+                            }
+                        });
+                        if (buf.trim()) replyParts.push(buf.trim());
+                    } else {
+                        replyParts.push(para);
+                    }
+                });
                 if (replyParts.length === 0) replyParts = [finalReply];
             }
 
@@ -370,7 +440,7 @@ export const ChatEngine = {
                     content: replyParts[idx], 
                     time: timeStr, 
                     date: dateStr, 
-                    innerThought: idx === 0 ? (innerThought || '（TA正在认真推导分析...）') : '（连发消息）' 
+                    innerThought: idx === 0 ? (innerThought || '（TA正在认真思考...）') : '（连发消息）' 
                 });
             }
             

@@ -290,12 +290,203 @@ function createRenderer(container, opts) {
 }
 
 /* ============================================================
- * 2. Ombre Brain 记忆中枢与多维打分算法 (移植于 bucket_manager.py)
+ * 2. 向量嵌入引擎 (移植自 embedding_engine.py)
+ * ============================================================ */
+class VectorEngine {
+  constructor() {
+    this._memCache = new Map();
+  }
+
+  getEndpointConfig() {
+    let apiKey = localStorage.getItem('embed_api_key') || localStorage.getItem('api_key') || '';
+    let baseUrl = localStorage.getItem('embed_base_url') || localStorage.getItem('api_base_url') || 'https://api.openai.com/v1';
+    let model = localStorage.getItem('embed_model') || 'text-embedding-3-small';
+
+    baseUrl = baseUrl.replace(/\/+$/, '');
+    if (!baseUrl.endsWith('/v1')) {
+      baseUrl += '/v1';
+    }
+    return { apiKey, baseUrl, model };
+  }
+
+  cosineSimilarity(vecA, vecB) {
+    if (!vecA || !vecB || vecA.length !== vecB.length) return 0;
+    let dot = 0, normA = 0, normB = 0;
+    for (let i = 0; i < vecA.length; i++) {
+      dot += vecA[i] * vecB[i];
+      normA += vecA[i] * vecA[i];
+      normB += vecB[i] * vecB[i];
+    }
+    if (normA === 0 || normB === 0) return 0;
+    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  }
+
+  async getEmbedding(text) {
+    if (!text || !text.trim()) return null;
+    const cleanText = text.slice(0, 2000).trim();
+    if (this._memCache.has(cleanText)) return this._memCache.get(cleanText);
+
+    const cacheKey = 'vec_' + hash(cleanText, 77);
+    if (window.PhoneAPI?.LocalDB) {
+      try {
+        const stored = await window.PhoneAPI.LocalDB.get(cacheKey);
+        if (stored && Array.isArray(stored)) {
+          this._memCache.set(cleanText, stored);
+          return stored;
+        }
+      } catch(e) {}
+    }
+
+    const { apiKey, baseUrl, model } = this.getEndpointConfig();
+    if (!apiKey) return null;
+
+    try {
+      const resp = await fetch(`${baseUrl}/embeddings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: model,
+          input: cleanText
+        })
+      });
+
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const vec = json.data?.[0]?.embedding;
+      if (Array.isArray(vec)) {
+        this._memCache.set(cleanText, vec);
+        if (window.PhoneAPI?.LocalDB) {
+          try { await window.PhoneAPI.LocalDB.set(cacheKey, vec); } catch(e) {}
+        }
+        return vec;
+      }
+    } catch(err) {
+      console.warn('[Embedding] 向量服务请求跳过:', err.message);
+    }
+    return null;
+  }
+}
+
+const embeddingEngine = new VectorEngine();
+
+/* ============================================================
+ * 3. Ombre Brain 记忆中枢与多维打分算法 (移植于 bucket_manager.py)
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
   skyConfig: null,
   _isSummarizing: false,
+
+  // 🌟【新增】星海控制台直接设置与调试向量 (Embedding Settings Modal)
+  openEmbeddingSettings() {
+    const { apiKey, baseUrl, model } = embeddingEngine.getEndpointConfig();
+    const isCustomKey = !!localStorage.getItem('embed_api_key');
+
+    const html = `
+      <div id="embed-settings-modal" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.65);z-index:9999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(5px);padding:20px;box-sizing:border-box;">
+        <div style="background:#1b1e2e;border:1px solid #3d466b;border-radius:14px;width:100%;max-width:380px;color:#e2e8f0;padding:22px;box-shadow:0 12px 36px rgba(0,0,0,0.5);font-family:sans-serif;">
+          <h3 style="margin:0 0 14px 0;font-size:17px;display:flex;align-items:center;gap:8px;color:#9fb4e8;">
+            <span>🔮</span> 语义向量配置 (Embedding)
+          </h3>
+          <p style="font-size:12px;color:#94a3b8;line-height:1.5;margin-bottom:16px;">
+            让星海开启语义关联，就算换了词汇表达也能心有灵犀。留空则自动复用聊天 API。
+          </p>
+          
+          <div style="margin-bottom:12px;">
+            <label style="display:block;font-size:12px;color:#cbd5e1;margin-bottom:4px;">Embedding 模型：</label>
+            <input id="em-model-input" type="text" value="${model}" placeholder="text-embedding-3-small" style="width:100%;padding:8px 10px;background:#0f121d;border:1px solid #334155;border-radius:6px;color:#fff;font-size:13px;box-sizing:border-box;" />
+            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+              <span class="em-preset-tag" data-val="text-embedding-3-small" style="font-size:11px;background:#242c47;padding:2px 8px;border-radius:4px;cursor:pointer;color:#93c5fd;">OpenAI small</span>
+              <span class="em-preset-tag" data-val="BAAI/bge-m3" style="font-size:11px;background:#242c47;padding:2px 8px;border-radius:4px;cursor:pointer;color:#93c5fd;">bge-m3</span>
+              <span class="em-preset-tag" data-val="gemini-embedding-001" style="font-size:11px;background:#242c47;padding:2px 8px;border-radius:4px;cursor:pointer;color:#93c5fd;">Gemini</span>
+            </div>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <label style="display:block;font-size:12px;color:#cbd5e1;margin-bottom:4px;">Base URL（可选）：</label>
+            <input id="em-url-input" type="text" value="${localStorage.getItem('embed_base_url') || ''}" placeholder="默认复用主聊天接口地址" style="width:100%;padding:8px 10px;background:#0f121d;border:1px solid #334155;border-radius:6px;color:#fff;font-size:13px;box-sizing:border-box;" />
+          </div>
+
+          <div style="margin-bottom:18px;">
+            <label style="display:block;font-size:12px;color:#cbd5e1;margin-bottom:4px;">专用 API Key（可选）：</label>
+            <input id="em-key-input" type="password" value="${isCustomKey ? apiKey : ''}" placeholder="默认复用主聊天密钥" style="width:100%;padding:8px 10px;background:#0f121d;border:1px solid #334155;border-radius:6px;color:#fff;font-size:13px;box-sizing:border-box;" />
+          </div>
+
+          <div style="display:flex;gap:10px;justify-content:flex-end;">
+            <button id="em-test-btn" style="padding:8px 12px;background:#312e81;border:1px solid #4338ca;border-radius:6px;color:#e0e7ff;font-size:13px;cursor:pointer;">⚡ 测试连通</button>
+            <button id="em-close-btn" style="padding:8px 12px;background:#1e293b;border:1px solid #334155;border-radius:6px;color:#cbd5e1;font-size:13px;cursor:pointer;">取消</button>
+            <button id="em-save-btn" style="padding:8px 16px;background:#2563eb;border:none;border-radius:6px;color:#fff;font-size:13px;cursor:pointer;font-weight:bold;">保存生效</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.innerHTML = html;
+    document.body.appendChild(wrap);
+
+    // 预设点击
+    wrap.querySelectorAll('.em-preset-tag').forEach(tag => {
+      tag.onclick = () => {
+        document.getElementById('em-model-input').value = tag.getAttribute('data-val');
+      };
+    });
+
+    // 取消
+    document.getElementById('em-close-btn').onclick = () => wrap.remove();
+
+    // 测试连通
+    document.getElementById('em-test-btn').onclick = async () => {
+      const btn = document.getElementById('em-test-btn');
+      btn.innerText = '测试中...';
+      const m = document.getElementById('em-model-input').value.trim() || 'text-embedding-3-small';
+      const u = document.getElementById('em-url-input').value.trim() || localStorage.getItem('api_base_url') || 'https://api.openai.com/v1';
+      const k = document.getElementById('em-key-input').value.trim() || localStorage.getItem('api_key') || '';
+
+      if (!k) {
+        window.PhoneAPI?.showToast?.('⚠️ 尚未检测到 API Key');
+        btn.innerText = '⚡ 测试连通';
+        return;
+      }
+
+      try {
+        let cleanU = u.replace(/\/+$/, '');
+        if (!cleanU.endsWith('/v1')) cleanU += '/v1';
+        const resp = await fetch(`${cleanU}/embeddings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${k}` },
+          body: JSON.stringify({ model: m, input: '你好，星海测试' })
+        });
+        if (resp.ok) {
+          const res = await resp.json();
+          const dim = res.data?.[0]?.embedding?.length || 0;
+          window.PhoneAPI?.showToast?.(`✅ 连通成功！向量维度: ${dim}`);
+        } else {
+          window.PhoneAPI?.showToast?.(`❌ 连通失败 HTTP ${resp.status}`);
+        }
+      } catch(err) {
+        window.PhoneAPI?.showToast?.(`❌ 连接异常: ${err.message}`);
+      }
+      btn.innerText = '⚡ 测试连通';
+    };
+
+    // 保存
+    document.getElementById('em-save-btn').onclick = () => {
+      const m = document.getElementById('em-model-input').value.trim();
+      const u = document.getElementById('em-url-input').value.trim();
+      const k = document.getElementById('em-key-input').value.trim();
+
+      if (m) localStorage.setItem('embed_model', m);
+      if (u) localStorage.setItem('embed_base_url', u); else localStorage.removeItem('embed_base_url');
+      if (k) localStorage.setItem('embed_api_key', k); else localStorage.removeItem('embed_api_key');
+
+      window.PhoneAPI?.showToast?.('✨ 向量配置已保存生效！');
+      wrap.remove();
+    };
+  },
 
   changeSkyShape(shape) {
     if (this.skyInstance?.setShape) this.skyInstance.setShape(shape);
@@ -321,9 +512,6 @@ export const MemoryEngine = {
     try { localStorage.setItem('memory_logs', JSON.stringify(logs)); } catch(e) {}
   },
 
-  /**
-   * 🌟 数据规范化升级器：自动为旧数据和导入的 JSON 补齐 Ombre 属性
-   */
   _normalizeOmbreBucket(raw, id, type = 'dynamic') {
     if (!raw) return null;
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -349,9 +537,6 @@ export const MemoryEngine = {
     };
   },
 
-  /**
-   * 🌟 读取全量规范化后的记忆库（合并 EchoVault 与本地所有来源）
-   */
   getAllBuckets() {
     const buckets = [];
     if (!window.PhoneAPI?.EchoVault) return buckets;
@@ -370,9 +555,6 @@ export const MemoryEngine = {
     return buckets;
   },
 
-  /**
-   * 🌟 万能 JSON 记忆导入器（支持 AstrBot、Obsidian、Claude/ChatGPT 导出的任何 JSON）
-   */
   importJsonMemories(rawJson) {
     let list = [];
     try {
@@ -431,10 +613,7 @@ export const MemoryEngine = {
     return count;
   },
 
-  /**
-   * 🌟 Ombre 核心算法：七维加权打分匹配 (Pure JS 实现)
-   */
-  _scoreBucket(bucket, query, qValence = 0.5, qArousal = 0.4) {
+  async _scoreBucket(bucket, query, queryVec = null, qValence = 0.5, qArousal = 0.4) {
     const qLower = (query || '').toLowerCase().trim();
     if (!qLower) return 0;
 
@@ -442,13 +621,11 @@ export const MemoryEngine = {
     const titleLower = (bucket.title || '').toLowerCase();
     const tagsLower = (bucket.tags || []).join(' ').toLowerCase();
 
-    // 1. 字面精确包含保底（Literal Match Bonus = 25分）
     let literalHit = false;
     if (contentLower.includes(qLower) || titleLower.includes(qLower) || tagsLower.includes(qLower)) {
       literalHit = true;
     }
 
-    // 2. 词频与主题相关性 (Topic Score 0~1)
     let matchedKeywords = 0;
     const tokens = qLower.split(/[\s,，。！？!?~…]+/).filter(t => t.length >= 2);
     for (const token of tokens) {
@@ -458,13 +635,11 @@ export const MemoryEngine = {
     }
     const topicScore = tokens.length > 0 ? (matchedKeywords / tokens.length) : (literalHit ? 0.8 : 0);
 
-    // 3. 情感共鸣度 (Emotion Resonance: 1 - 欧式距离/√2)
     const dV = bucket.valence - qValence;
     const dA = bucket.arousal - qArousal;
     const dist = Math.sqrt(dV * dV + dA * dA);
     const emotionScore = Math.max(0, 1 - dist / 1.414);
 
-    // 4. 时间半衰期衰减 (Time Proximity: e^(-0.02 * days))
     let daysSince = 1;
     try {
       const createdDate = new Date(bucket.last_active || bucket.created);
@@ -472,21 +647,24 @@ export const MemoryEngine = {
     } catch(e) {}
     const timeScore = Math.exp(-0.02 * daysSince);
 
-    // 5. 客观重要度与激活频率
     const importanceScore = (bucket.importance || 5) / 10;
     const touchScore = Math.min(1.0, (bucket.activation_count || 0) / 10);
 
-    // 加权综合分
-    let totalScore = topicScore * 4.0 + emotionScore * 2.0 + timeScore * 1.5 + importanceScore * 1.0 + touchScore * 1.0;
+    let semanticScore = 0;
+    if (queryVec) {
+      const bucketVec = await embeddingEngine.getEmbedding(bucket.content);
+      if (bucketVec) {
+        semanticScore = Math.max(0, embeddingEngine.cosineSimilarity(queryVec, bucketVec));
+      }
+    }
+
+    let totalScore = topicScore * 4.0 + emotionScore * 2.0 + timeScore * 1.5 + importanceScore * 1.0 + touchScore * 1.0 + semanticScore * 2.5;
     if (literalHit) totalScore += 2.5;
 
     return totalScore;
   },
 
-  /**
-   * 🌟 呼吸浮现（Breath）：在聊天时自然唤醒最贴合的心底碎片
-   */
-  breath(queryText = '') {
+  async breath(queryText = '') {
     const allBuckets = this.getAllBuckets();
     if (!allBuckets.length) return { pinned: [], recalled: [] };
 
@@ -494,11 +672,15 @@ export const MemoryEngine = {
 
     let recalled = [];
     if (queryText && queryText.trim()) {
+      const queryVec = await embeddingEngine.getEmbedding(queryText);
       const unpinned = allBuckets.filter(b => !b.pinned && !b.anchor);
-      const scored = unpinned.map(b => ({
+
+      const scoredPromises = unpinned.map(async b => ({
         bucket: b,
-        score: this._scoreBucket(b, queryText)
+        score: await this._scoreBucket(b, queryText, queryVec)
       }));
+
+      const scored = await Promise.all(scoredPromises);
       scored.sort((a, b) => b.score - a.score);
       recalled = scored.filter(s => s.score > 2.0).slice(0, 3).map(s => s.bucket);
     }
@@ -508,9 +690,6 @@ export const MemoryEngine = {
     return { pinned, recalled };
   },
 
-  /**
-   * 🌟 记忆激活与时间涟漪（Touch & Time Ripple）
-   */
   touch(bucketId, ripple = true) {
     if (!window.PhoneAPI?.EchoVault) return;
     const vault = window.PhoneAPI.EchoVault.getData() || {};
@@ -540,9 +719,6 @@ export const MemoryEngine = {
     window.PhoneAPI.EchoVault.saveData(vault);
   },
 
-  /**
-   * 🌟 Ombre 做梦自省引擎（Dream）
-   */
   async triggerDream() {
     window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
     const allBuckets = this.getAllBuckets();
@@ -604,9 +780,6 @@ export const MemoryEngine = {
     }
   },
 
-  /**
-   * 🌟 构造 3D 星海渲染节点
-   */
   _buildSkyData() {
     const buckets = this.getAllBuckets();
     const nodes = [];
@@ -643,6 +816,7 @@ export const MemoryEngine = {
     this.skyConfig = { data: skyData, expanded: true, shape: savedShape };
     this.skyInstance = createRenderer(container, this.skyConfig);
 
+    // 🌟 控制台 FAB 按钮事件绑定
     const fab = document.querySelector('.sky-fab');
     if (fab) {
       fab.style.pointerEvents = 'auto';
@@ -650,7 +824,12 @@ export const MemoryEngine = {
       fab.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        window.PhoneUI?.openSkyConsole?.();
+        if (window.PhoneUI && typeof window.PhoneUI.openSkyConsole === 'function') {
+          window.PhoneUI.openSkyConsole();
+        } else {
+          // 兜底打开向量配置面板
+          MemoryEngine.openEmbeddingSettings();
+        }
       };
     }
   },
@@ -659,9 +838,6 @@ export const MemoryEngine = {
     return await this.autoManageMemory(true);
   },
 
-  /**
-   * 🌟 第一人称视角铁律归档引擎 (Dehydrator 移植版)
-   */
   async autoManageMemory(force = false) {
     if (this._isSummarizing) return;
 
@@ -761,6 +937,8 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
           };
           this._logMemoryAction('ADD', contentText, 'ev_d_' + timeKey);
           added++;
+
+          embeddingEngine.getEmbedding(contentText);
 
           const rawTags = tagsText.split(/[,，\s]+/).filter(Boolean);
           newMemoriesForSync.push({

@@ -255,11 +255,11 @@ export const ChatEngine = {
         this._safeSaveData();
     },
 
-    // 🌟【核心升级】调用 Ombre Brain Breath 引擎，动态构建共鸣记忆上下文
-    _buildOmbreMemoryContext(lastUserMessage = '') {
+    // 🌟【核心升级】调用 Ombre Brain Breath 引擎（含语义向量匹配）
+    async _buildOmbreMemoryContext(lastUserMessage = '') {
         if (!window.MemoryEngine?.breath) return '';
 
-        const { pinned, recalled } = window.MemoryEngine.breath(lastUserMessage);
+        const { pinned, recalled } = await window.MemoryEngine.breath(lastUserMessage);
         const lines = [];
 
         if (pinned && pinned.length > 0) {
@@ -392,7 +392,8 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            const memoryContext = this._buildOmbreMemoryContext(latestUserText);
+            // 🌟 异步调用向量 + 多维打分呼吸唤醒
+            const memoryContext = await this._buildOmbreMemoryContext(latestUserText);
             if (memoryContext) stablePrompt += memoryContext;
 
             stablePrompt += `【微信聊天与排版规则】：

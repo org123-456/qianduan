@@ -319,46 +319,58 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            // 🌟 动态检索并注入心底真实手札记忆（EchoVault / LivingMemory）
+            // 🌟 动态检索并双轨注入记忆：全网联通 EchoVault + memory_vault（刚导入的记忆立刻生效）
             let memoryContext = '';
             try {
+                const gathered = [];
+                const recentUserText = chatItems.filter(i => i.sender === 'me').slice(-3).map(i => i.content).join(' ');
+                const searchWords = recentUserText.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
+
+                // 轨统一：读取 EchoVault (手札库)
                 if (window.PhoneAPI?.EchoVault) {
                     const vaultData = window.PhoneAPI.EchoVault.getData() || {};
                     const permEntries = Object.entries(vaultData.permanent || {});
                     const dailyEntries = Object.entries(vaultData.daily || {});
-                    const gathered = [];
 
-                    // 1. 永恒核心记忆（全部常驻）
                     permEntries.forEach(([key, val]) => {
                         const content = typeof val === 'object' ? (val.content || '') : String(val);
-                        if (content) gathered.push(`【永恒核心记忆·${val.tags || key}】\n${content}`);
+                        if (content) gathered.push(`【核心设定/永恒记忆】\n${content}`);
                     });
-
-                    // 2. 真实生活手札：优先关键词匹配，其余按最新倒序兜底常驻
-                    const recentUserText = chatItems.filter(i => i.sender === 'me').slice(-3).map(i => i.content).join(' ');
-                    const searchWords = recentUserText.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
-
-                    const matchedDaily = [];
-                    const otherDaily = [];
 
                     dailyEntries.forEach(([timeKey, val]) => {
                         const content = val.content || '';
                         const tags = val.tags || '';
-                        const isMatch = searchWords.length > 0 && searchWords.some(w => content.includes(w) || tags.includes(w) || timeKey.includes(w));
-                        const entryStr = `【记录时间: ${timeKey} | 标签: ${tags}】\n${content}`;
-                        if (isMatch) matchedDaily.push(entryStr);
-                        else otherDaily.push(entryStr);
+                        gathered.push(`【生活手札·${timeKey}】\n${content}`);
+                    });
+                }
+
+                // 轨统二：读取刚刚导入/星海归档的 memory_vault (导入的数据多在此处)
+                const mvItems = Config?.phoneData?.[roleId]?.memory_vault?.items || [];
+                mvItems.forEach(item => {
+                    if (item && item.content) {
+                        const dateTag = item.date || item.time || '珍藏记忆';
+                        gathered.push(`【星海记忆·${dateTag}】\n${item.content}`);
+                    }
+                });
+
+                // 去重并智能筛选：命中关键词优先，最新导入条目兜底全量带入
+                if (gathered.length > 0) {
+                    const uniqueMem = Array.from(new Set(gathered));
+                    const matchedMem = [];
+                    const restMem = [];
+
+                    uniqueMem.forEach(mem => {
+                        const hit = searchWords.length > 0 && searchWords.some(w => mem.includes(w));
+                        if (hit) matchedMem.push(mem);
+                        else restMem.push(mem);
                     });
 
-                    const chosenDaily = [...matchedDaily, ...otherDaily.slice(-25)].slice(0, 35);
-                    gathered.push(...chosenDaily);
-
-                    if (gathered.length > 0) {
-                        memoryContext = gathered.join('\n\n');
-                    }
+                    // 优先带上匹配的，再加上最新导入/记录的（最多常驻 40 条完整细节）
+                    const finalPool = [...matchedMem, ...restMem.slice(-30)].slice(0, 45);
+                    memoryContext = finalPool.join('\n\n');
                 }
             } catch (memErr) {
-                console.warn('记忆库注入异常:', memErr);
+                console.warn('记忆库多轨注入异常:', memErr);
             }
 
             if (memoryContext) {

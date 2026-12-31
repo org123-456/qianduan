@@ -805,6 +805,167 @@ DEL###记忆ID
             // 静默失败，绝不干扰前端主体验
             console.warn('[AstrBot Sync] 平板可能离线，已保留本地记忆', e);
         }
+    },
+
+    /**
+     * 🌟 导入 Telegram/LivingMemory 导出的 JSON 记忆文件（带智能去重与自动分类）
+     */
+    async importMemoryFromJson(jsonInput) {
+        try {
+            let data = jsonInput;
+            if (typeof jsonInput === 'string') {
+                data = JSON.parse(jsonInput);
+            }
+
+            const rawList = data.memories || data.data || (Array.isArray(data) ? data : []);
+            if (!rawList.length) {
+                window.PhoneAPI?.showToast?.("⚠️ 文件中未解析到有效的记忆条目");
+                return { success: false, newCount: 0, duplicateCount: 0 };
+            }
+
+            const vault = window.PhoneAPI?.EchoVault ? window.PhoneAPI.EchoVault.getData() : null;
+            if (!vault) {
+                window.PhoneAPI?.showToast?.("⚠️ 未找到本地记忆库 (EchoVault)");
+                return { success: false, newCount: 0, duplicateCount: 0 };
+            }
+
+            // 构建指纹库以实现 O(1) 毫秒级强力去重（忽略空白字符差异）
+            const cleanText = (t) => (t || '').replace(/[\s\r\n\t,，.。!！?？:："']/g, '');
+            const existingFingerprints = new Set();
+
+            Object.values(vault.daily || {}).forEach(item => {
+                if (item?.content) existingFingerprints.add(cleanText(item.content));
+            });
+            Object.values(vault.permanent || {}).forEach(item => {
+                const c = typeof item === 'string' ? item : item?.content;
+                if (c) existingFingerprints.add(cleanText(c));
+            });
+
+            let newCount = 0;
+            let duplicateCount = 0;
+
+            rawList.forEach((m, idx) => {
+                // 1. 提取最具有文学沉浸感的第一人称心境正文（优先 persona_summary，其次 content 前半段）
+                let content = m.metadata?.persona_summary || '';
+                if (!content && m.content) {
+                    content = m.content.split(' | ')[0].trim();
+                }
+                if (!content) {
+                    content = m.summary || m.text || '';
+                }
+                content = content.trim();
+                if (!content) return;
+
+                // 2. 查重过滤
+                const fp = cleanText(content);
+                if (existingFingerprints.has(fp)) {
+                    duplicateCount++;
+                    return;
+                }
+                existingFingerprints.add(fp);
+
+                // 3. 标签与情绪属性提取
+                const topicsList = m.metadata?.topics || m.topics || [];
+                const tagsStr = topicsList.slice(0, 4).join(',') || m.metadata?.anchor_key || '往昔回忆';
+
+                let valence = 0.65;
+                let arousal = 0.5;
+                const sentiment = m.metadata?.sentiment;
+                if (sentiment === 'positive') { valence = 0.78; arousal = 0.55; }
+                else if (sentiment === 'negative') { valence = 0.35; arousal = 0.6; }
+                else if (sentiment === 'neutral') { valence = 0.55; arousal = 0.45; }
+
+                // 4. 计算合规的日期时间 Key
+                let timeKey = m.metadata?.record_date;
+                if (!timeKey && m.storage_created_at) {
+                    timeKey = m.storage_created_at.slice(0, 19).replace('T', ' ');
+                }
+                if (!timeKey && m.metadata?.create_time) {
+                    const d = new Date(m.metadata.create_time > 1e11 ? m.metadata.create_time : m.metadata.create_time * 1000);
+                    if (!isNaN(d.getTime())) {
+                        const pad = n => String(n).padStart(2, '0');
+                        timeKey = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+                    }
+                }
+                if (!timeKey) {
+                    const now = new Date();
+                    timeKey = `${now.getFullYear()}-10-${String((idx % 28) + 1).padStart(2, '0')} 12:00:00`;
+                }
+
+                // 5. 分流归档（核心记忆 vs 日常心境碎片）
+                const isCore = m.metadata?.memory_type?.toUpperCase() === 'CORE' ||
+                               m.memory_type?.toLowerCase() === 'core' ||
+                               !!m.metadata?.anchor_key;
+
+                if (isCore) {
+                    const permKey = m.metadata?.anchor_key || tagsStr || ('core_' + (m.original_id || idx));
+                    vault.permanent[permKey] = {
+                        content: content,
+                        tags: tagsStr,
+                        date: timeKey.split(' ')[0] || '永久'
+                    };
+                    this._logMemoryAction('IMPORT_CORE', content, 'ev_p_' + permKey);
+                } else {
+                    let uniqueDailyKey = timeKey;
+                    let counter = 1;
+                    while (vault.daily[uniqueDailyKey]) {
+                        uniqueDailyKey = `${timeKey}_${counter++}`;
+                    }
+                    vault.daily[uniqueDailyKey] = {
+                        content: content,
+                        tags: tagsStr,
+                        valence: valence,
+                        arousal: arousal
+                    };
+                    this._logMemoryAction('IMPORT_DAILY', content, 'ev_d_' + uniqueDailyKey);
+                }
+
+                newCount++;
+            });
+
+            // 6. 持久化存储并刷新 3D 星海
+            if (newCount > 0) {
+                window.PhoneAPI.EchoVault.saveData(vault);
+                this.initSky();
+                window.PhoneAPI?.showToast?.(`✨ 导入成功！新增 ${newCount} 条心境碎片，已过滤 ${duplicateCount} 条重复记忆`);
+            } else {
+                window.PhoneAPI?.showToast?.(`✅ 记忆库已是最新，发现的 ${duplicateCount} 条均为重复记忆`);
+            }
+
+            return { success: true, newCount, duplicateCount };
+        } catch (err) {
+            console.error('[Import Memory Failed]', err);
+            window.PhoneAPI?.showToast?.("❌ JSON 文件解析失败，请检查格式");
+            return { success: false, error: err };
+        }
+    },
+
+    /**
+     * 🌟 弹出文件选择器，用户选取 JSON 后自动完成解析、过滤与导入
+     */
+    triggerImportJsonFile() {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json,application/json';
+        input.style.display = 'none';
+
+        input.onchange = (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (evt) => {
+                const text = evt.target?.result;
+                if (text) {
+                    await this.importMemoryFromJson(text);
+                }
+            };
+            reader.readAsText(file, 'utf-8');
+            document.body.removeChild(input);
+        };
+
+        document.body.appendChild(input);
+        input.click();
     }
 };
 

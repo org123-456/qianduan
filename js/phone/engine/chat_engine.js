@@ -5,7 +5,6 @@ import { PhoneUI } from '../phone_ui.js';
 export const ChatEngine = {
     currentMsgIndex: -1,
 
-    // 🌟 聊天记录以 IndexedDB 为主，不再把完整 phoneData 塞进 localStorage
     async _safeSaveData() {
         if (!Config?.phoneData) return false;
         const payload = JSON.stringify(Config.phoneData);
@@ -260,12 +259,10 @@ export const ChatEngine = {
     _buildOmbreMemoryContext(lastUserMessage = '') {
         if (!window.MemoryEngine?.breath) return '';
 
-        // 呼吸浮现：召回核心准则 + 当前话题最共鸣的碎片
         const { pinned, recalled } = window.MemoryEngine.breath(lastUserMessage);
         const lines = [];
 
-        // 1. 核心准则（上限 20，醒来必须看见的坚固事实）
-        if (pinned.length > 0) {
+        if (pinned && pinned.length > 0) {
             lines.push('【心底核心准则（你不可动摇的底色）】：');
             pinned.forEach(b => {
                 const why = b.why_remembered ? `（心境：${b.why_remembered}）` : '';
@@ -274,8 +271,7 @@ export const ChatEngine = {
             lines.push('');
         }
 
-        // 2. 动态浮现碎片（被当前对话触碰而自然浮现的回忆）
-        if (recalled.length > 0) {
+        if (recalled && recalled.length > 0) {
             lines.push('【被当前话题触动而浮现的记忆碎片（自然联想，不可刻意背诵）】：');
             recalled.forEach(b => {
                 const why = b.why_remembered ? `（当时留存理由：${b.why_remembered}）` : '';
@@ -291,7 +287,6 @@ export const ChatEngine = {
                `（提示：上述是你真实的经历与心理痕迹。请将其作为真实感受自然融入，切勿像背书一样向对方复述“我记着…”）。\n\n`;
     },
 
-    // 🌟 微信短消息自然切分（保护代码块，按行或标点分泡）
     _splitIntoChatBubbles(text) {
         if (!text) return [];
         
@@ -328,7 +323,6 @@ export const ChatEngine = {
         return result.length ? result : [text];
     },
 
-    // 🌟 召唤 AI 回复（核心交互引擎）
     async sendChatMessage(isRegen = false) {
         const roleId = Config?.currentContactId;
         if (!Config.phoneData[roleId]) Config.phoneData[roleId] = {};
@@ -354,7 +348,6 @@ export const ChatEngine = {
 
         if (!isRegen && chatItems.length === 0) return;
 
-        // 如果没有捕获到最新输入（比如重新生成），从历史倒推最近一条用户的话
         if (!latestUserText) {
             for (let i = chatItems.length - 1; i >= 0; i--) {
                 if (chatItems[i].sender === 'me') {
@@ -364,7 +357,6 @@ export const ChatEngine = {
             }
         }
 
-        // 清理旧 typing
         for (let i = chatItems.length - 1; i >= 0; i--) {
             if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
         }
@@ -400,7 +392,6 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            // 🌟 呼吸唤醒：基于当前用户最新话语，动态召回最相关的记忆
             const memoryContext = this._buildOmbreMemoryContext(latestUserText);
             if (memoryContext) stablePrompt += memoryContext;
 
@@ -441,7 +432,6 @@ export const ChatEngine = {
                 if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
             }
 
-            // 微信多气泡分割
             const replyParts = this._splitIntoChatBubbles(finalReply);
 
             for (let idx = 0; idx < replyParts.length; idx++) {
@@ -467,7 +457,6 @@ export const ChatEngine = {
         }
     },
 
-    // 🌟 统一委托给 MemoryEngine 的视角铁律归档
     async extractMemory(appId = 'wechat') {
         if (window.MemoryEngine?.manualManageMemory) {
             return await window.MemoryEngine.manualManageMemory();

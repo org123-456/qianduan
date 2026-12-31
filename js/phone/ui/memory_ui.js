@@ -48,7 +48,6 @@ export const MemoryUI = {
 
     // 🌟 纯净记忆库界面：包含搜索栏、导入导出与手札列表
     renderMemoryVault() {
-        // 寻找记忆库主视图容器
         let container = document.getElementById('vault-list-container');
         if (!container) {
             const tabs = document.getElementById('tab-daily')?.parentElement;
@@ -82,14 +81,19 @@ export const MemoryUI = {
         this.updateVaultList();
     },
 
-    // Export only EchoVault data; do not touch chat history, settings, or IndexedDB assets.
+    // 🌟【升级】星海控制台：增加向量配置与自省做梦入口
     openSkyConsole() {
-        // 🌟 极简操控台：直接弹出清爽的记忆管理与txt导出选项，砍掉容易出bug的花哨形态选项
         const modal = document.getElementById('sky-console-modal');
         if (modal) {
             modal.innerHTML = `
-                <div style="font-weight:700;font-size:16px;color:#1e293b;margin-bottom:14px;text-align:center;">✨ 记忆手札管理</div>
+                <div style="font-weight:700;font-size:16px;color:#1e293b;margin-bottom:14px;text-align:center;">🌌 星海心境管理</div>
                 <div style="display:flex;flex-direction:column;gap:10px;">
+                    <button type="button" onclick="window.MemoryEngine?.openEmbeddingSettings?.();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:linear-gradient(135deg,#312e81,#4338ca);color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;box-shadow:0 2px 8px rgba(67,56,202,0.3);">
+                        🔮 语义向量引擎 (Embedding)
+                    </button>
+                    <button type="button" onclick="window.MemoryEngine?.triggerDream?.();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:linear-gradient(135deg,#4c1d95,#6d28d9);color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;box-shadow:0 2px 8px rgba(109,40,217,0.3);">
+                        🌙 触发深夜做梦自省 (Dream)
+                    </button>
                     <button type="button" onclick="window.PhoneUI.exportMemoryVault();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#6366f1;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
                         📖 导出记忆手札 (.txt 文本)
                     </button>
@@ -114,6 +118,7 @@ export const MemoryUI = {
         if (modal) modal.classList.remove('show');
     },
 
+    // 🌟【升级】星体详情弹窗：展示 Ombre 记忆心境与唤醒次数
     showMemoryStarDetail(node) {
         if (!node) return;
         let modalBg = document.getElementById('star-detail-bg');
@@ -139,6 +144,16 @@ export const MemoryUI = {
         const rawContent = (node.content || '暂无内容').replace(/---/g, '\n').trim();
         const contentHtml = this.escapeHtml(rawContent).replace(/\n/g, '<br style="margin-bottom:8px;">');
 
+        // Ombre 专属元数据展示
+        const whyRemembered = node.why_remembered ? `
+            <div style="margin-top:12px;padding:8px 10px;background:rgba(139,92,246,0.15);border-left:3px solid #a78bfa;border-radius:4px;font-size:11px;color:#c4b5fd;line-height:1.5;">
+                <div style="font-weight:600;margin-bottom:2px;">💭 留存心境：</div>
+                ${this.escapeHtml(node.why_remembered)}
+            </div>` : '';
+
+        const actBadge = (node.activation_count !== undefined) ? 
+            `<span style="background:rgba(255,255,255,0.1);padding:2px 6px;border-radius:6px;font-size:10px;color:#cbd5e1;margin-left:6px;">想起 ${node.activation_count} 次</span>` : '';
+
         modal.innerHTML = `
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;border-bottom:1px solid rgba(255,255,255,0.1);padding-bottom:12px;">
                 <div style="display:flex;align-items:center;gap:8px;">
@@ -146,7 +161,9 @@ export const MemoryUI = {
                         <i class="ph-fill ph-sparkle"></i>
                     </div>
                     <div>
-                        <div style="font-size:14px;font-weight:700;color:#f3f4f6;letter-spacing:0.3px;">${title}</div>
+                        <div style="font-size:14px;font-weight:700;color:#f3f4f6;letter-spacing:0.3px;display:flex;align-items:center;">
+                            ${title} ${actBadge}
+                        </div>
                         <div style="font-size:11px;color:rgba(255,255,255,0.45);margin-top:2px;">${date}</div>
                     </div>
                 </div>
@@ -154,9 +171,10 @@ export const MemoryUI = {
                     ✕
                 </button>
             </div>
-            <div style="max-height:55vh;overflow-y:auto;font-size:13px;line-height:1.75;color:rgba(255,255,255,0.85);letter-spacing:0.4px;padding-right:4px;word-break:break-word;">
+            <div style="max-height:45vh;overflow-y:auto;font-size:13px;line-height:1.75;color:rgba(255,255,255,0.85);letter-spacing:0.4px;padding-right:4px;word-break:break-word;">
                 ${contentHtml}
             </div>
+            ${whyRemembered}
             <div style="margin-top:18px;display:flex;justify-content:flex-end;">
                 <button onclick="window.PhoneUI.closeMemoryStarDetail()" style="padding:8px 20px;border-radius:12px;background:linear-gradient(135deg,#8b5cf6,#a78bfa);border:none;color:#fff;font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(139,92,246,0.35);">
                     收起
@@ -261,19 +279,16 @@ export const MemoryUI = {
         document.getElementById('memory-log-modal')?.classList.remove('show');
     },
 
-    // 🌟 导出符合 LivingMemory 2.7.0 规范的专属 JSON 格式，供 AstrBot 导入
     exportLivingMemoryJson() {
         try {
             const data = window.PhoneAPI?.EchoVault?.getData?.();
             if (!data || typeof data !== 'object') throw new Error('当前记忆库不可用');
 
             const memories = [];
-
             const myName = localStorage.getItem('my_name') || '卿卿';
             const taName = localStorage.getItem('char_name') || '不死途';
             const participants = [myName, taName].filter(Boolean);
 
-            // 1. 处理永久锚点（core 核心记忆，权重0.9，不硬编码session_id确保TG能全局调取）
             Object.entries(data.permanent || {}).forEach(([key, item]) => {
                 const text = (typeof item === 'string' ? item : item?.content || '').replace(/---/g, '\n').trim();
                 if (!text) return;
@@ -288,12 +303,12 @@ export const MemoryUI = {
                     original_id: 'ev_p_' + key,
                     metadata: {
                         source: 'echovault',
-                        anchor_key: key
+                        anchor_key: key,
+                        why_remembered: item?.why_remembered || ''
                     }
                 });
             });
 
-            // 2. 处理日常碎片（episodic 情节记忆，根据情绪动态调整权重）
             Object.entries(data.daily || {}).forEach(([dateKey, item]) => {
                 const text = (item?.content || '').replace(/---/g, '\n').trim();
                 if (!text) return;
@@ -310,7 +325,8 @@ export const MemoryUI = {
                     original_id: 'ev_d_' + dateKey,
                     metadata: {
                         source: 'echovault',
-                        record_date: dateKey
+                        record_date: dateKey,
+                        why_remembered: item?.why_remembered || ''
                     }
                 });
             });
@@ -320,7 +336,6 @@ export const MemoryUI = {
                 return;
             }
 
-            // 完全遵循 LivingMemory 2.7.0 规范
             const payload = {
                 format: "livingmemory",
                 schema_version: 1,
@@ -360,7 +375,6 @@ export const MemoryUI = {
             txt += `      导出时间：${dateStr}\n`;
             txt += `========================================\n\n`;
 
-            // 1. 核心永久锚点
             txt += `【🌟 永恒锚点记忆】\n`;
             txt += `----------------------------------------\n`;
             const permKeys = Object.keys(data.permanent || {});
@@ -371,11 +385,11 @@ export const MemoryUI = {
                     const item = data.permanent[key];
                     const content = (item?.content || String(item)).replace(/---/g, '\n').trim();
                     const tags = item?.tags ? ` [标签: ${item.tags}]` : '';
-                    txt += `${idx + 1}. [${key}]${tags}\n${content}\n\n`;
+                    const why = item?.why_remembered ? `\n[留存心境: ${item.why_remembered}]` : '';
+                    txt += `${idx + 1}. [${key}]${tags}\n${content}${why}\n\n`;
                 });
             }
 
-            // 2. 日常碎片记录
             txt += `\n【📅 日常心境与陪伴碎片】\n`;
             txt += `----------------------------------------\n`;
             const dailyKeys = Object.keys(data.daily || {}).sort((a, b) => b.localeCompare(a));
@@ -386,7 +400,8 @@ export const MemoryUI = {
                     const item = data.daily[date];
                     const content = (item?.content || '').replace(/---/g, '\n').trim();
                     const tags = item?.tags ? ` | 🏷️ ${item.tags}` : '';
-                    txt += `【${date}${tags}】\n${content}\n\n`;
+                    const why = item?.why_remembered ? `\n[心境理由: ${item.why_remembered}]` : '';
+                    txt += `【${date}${tags}】\n${content}${why}\n\n`;
                 });
             }
 
@@ -410,7 +425,6 @@ export const MemoryUI = {
         }
     },
 
-    // 🌟 文本指纹清洗（去除标点和多余空格换行，用于内容级别去重判断）
     getMemoryFingerprint(text) {
         if (!text) return '';
         return String(text)
@@ -418,7 +432,7 @@ export const MemoryUI = {
             .toLowerCase();
     },
 
-    // 🌟 智能去重导入：支持前端旧备份与 LivingMemory JSON，只合并新增记忆！
+    // 🌟 智能去重导入：直接联动 MemoryEngine 的万能解析能力
     async importMemoryVault(event) {
         if (!event?.target?.files || !event.target.files.length) {
             let fileInput = document.getElementById('temp-memory-file-input');
@@ -442,8 +456,18 @@ export const MemoryUI = {
         try {
             if (file.size > 20 * 1024 * 1024) throw new Error('文件超过 20MB，已停止导入');
             const text = await file.text();
-            const payload = JSON.parse(text);
+            
+            // 直接交由 MemoryEngine 的智能标准化导入器处理
+            if (window.MemoryEngine?.importJsonMemories) {
+                const count = window.MemoryEngine.importJsonMemories(text);
+                if (count > 0) {
+                    this.updateVaultList();
+                    return;
+                }
+            }
 
+            // 兜底原生导入
+            const payload = JSON.parse(text);
             const api = window.PhoneAPI;
             if (!api?.EchoVault?.getData || !api?.EchoVault?.saveData) throw new Error('记忆库存储接口不可用');
             
@@ -454,10 +478,8 @@ export const MemoryUI = {
                 archive: { ...(current.archive || {}) }
             };
 
-            // 预先建立现有记忆的内容指纹库（防止内容相同但标题/ID不同）
             const existingDailyFps = new Set();
             const existingPermFps = new Set();
-
             Object.values(merged.daily || {}).forEach(item => {
                 const fp = this.getMemoryFingerprint(item?.content || item);
                 if (fp) existingDailyFps.add(fp);
@@ -470,7 +492,6 @@ export const MemoryUI = {
             let added = 0;
             let skipped = 0;
 
-            // 情况 A：导入的是 LivingMemory 格式 JSON
             if (Array.isArray(payload.memories)) {
                 payload.memories.forEach((m, idx) => {
                     const content = (m.content || '').trim();
@@ -481,22 +502,16 @@ export const MemoryUI = {
                     const targetSection = isCore ? 'permanent' : 'daily';
                     const targetFpSet = isCore ? existingPermFps : existingDailyFps;
 
-                    // 内容查重
-                    if (targetFpSet.has(fp)) {
-                        skipped++;
-                        return;
-                    }
+                    if (targetFpSet.has(fp)) { skipped++; return; }
 
                     if (isCore) {
                         const anchorKey = m.metadata?.anchor_key || m.key_facts?.[0] || `核心记忆_${Date.now()}_${idx}`;
-                        if (merged.permanent[anchorKey]) {
-                            skipped++;
-                            return;
-                        }
+                        if (merged.permanent[anchorKey]) { skipped++; return; }
                         const tags = Array.isArray(m.topics) ? m.topics.join(', ') : (m.topics || '核心');
                         merged.permanent[anchorKey] = {
                             content: content,
                             tags: tags,
+                            why_remembered: m.metadata?.why_remembered || '',
                             created: m.timestamp || new Date().toISOString()
                         };
                         targetFpSet.add(fp);
@@ -508,64 +523,27 @@ export const MemoryUI = {
                         const defaultDateStr = `${dateObj.getFullYear()}-${String(dateObj.getMonth()+1).padStart(2,'0')}-${String(dateObj.getDate()).padStart(2,'0')} ${String(dateObj.getHours()).padStart(2,'0')}:${String(dateObj.getMinutes()).padStart(2,'0')}:${String(dateObj.getSeconds()).padStart(2,'0')}`;
                         
                         let dateKey = m.metadata?.record_date || defaultDateStr;
-                        // 避免 key 碰撞
-                        if (merged.daily[dateKey]) {
-                            dateKey = `${dateKey}_${idx}`;
-                        }
+                        if (merged.daily[dateKey]) dateKey = `${dateKey}_${idx}`;
                         const tags = Array.isArray(m.topics) ? m.topics.join(', ') : (m.topics || '日常');
                         merged.daily[dateKey] = {
                             content: content,
                             tags: tags,
-                            valence: (typeof m.importance === 'number') ? m.importance : 0.6
+                            valence: (typeof m.importance === 'number') ? m.importance : 0.6,
+                            why_remembered: m.metadata?.why_remembered || ''
                         };
                         targetFpSet.add(fp);
                         added++;
                     }
                 });
+            }
+
+            if (added > 0) {
+                api.EchoVault.saveData(merged);
+                alert(`🎉 智能导入完成！\n\n✨ 成功新增：${added} 条新记忆\n🛡️ 智能去重：跳过 ${skipped} 条重复记忆`);
+                this.updateVaultList();
+                if (window.MemoryEngine?.initSky) window.MemoryEngine.initSky();
             } else {
-                // 情况 B：常规备份 JSON (qianduan-memory-vault 或直接导出结构)
-                const vault = payload?.format === 'qianduan-memory-vault' ? payload.vault : payload;
-                if (!vault || typeof vault !== 'object' || Array.isArray(vault)) {
-                    throw new Error('未识别的文件格式');
-                }
-
-                for (const section of ['daily', 'permanent', 'archive']) {
-                    const targetFpSet = section === 'permanent' ? existingPermFps : existingDailyFps;
-                    for (const [key, value] of Object.entries(vault[section] || {})) {
-                        if (!key || !value) { skipped++; continue; }
-
-                        // 键值相同去重
-                        if (Object.prototype.hasOwnProperty.call(merged[section], key)) {
-                            skipped++;
-                            continue;
-                        }
-
-                        // 内容指纹去重
-                        const itemContent = typeof value === 'string' ? value : value.content;
-                        const fp = this.getMemoryFingerprint(itemContent);
-                        if (fp && targetFpSet.has(fp)) {
-                            skipped++;
-                            continue;
-                        }
-
-                        merged[section][key] = value;
-                        if (fp) targetFpSet.add(fp);
-                        added++;
-                    }
-                }
-            }
-
-            if (added === 0) {
                 alert(`💡 未发现新记忆：备份中的记忆均已存在，智能去重跳过了 ${skipped} 条重复记录。`);
-                return;
-            }
-
-            // 保存合并并去重后的纯净数据
-            api.EchoVault.saveData(merged);
-            alert(`🎉 智能导入完成！\n\n✨ 成功新增：${added} 条新记忆\n🛡️ 智能去重：跳过 ${skipped} 条重复记忆`);
-            this.updateVaultList();
-            if (window.MemoryEngine && typeof window.MemoryEngine.initSky === 'function') {
-                window.MemoryEngine.initSky();
             }
         } catch (err) {
             alert('❌ 导入失败：' + (err?.message || '请确认文件格式有效'));
@@ -610,6 +588,7 @@ export const MemoryUI = {
                     const item = data.daily[date];
                     let content = (typeof item === 'string' ? item : item?.content || '').replace(/---/g, '\n').trim();
                     const tags = item?.tags || '日常';
+                    const why = item?.why_remembered ? `<div style="margin-top:6px;font-size:11px;color:#818cf8;background:#f5f3ff;padding:4px 8px;border-radius:6px;">💭 心境: ${this.escapeHtml(item.why_remembered)}</div>` : '';
                     html += `
                     <div class="ev-card" style="background:#fff;border:1px solid #f1f5f9;border-radius:16px;padding:14px;box-shadow:0 2px 8px rgba(0,0,0,0.02);margin-bottom:10px;">
                         <div class="ev-card-header" style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-bottom:8px;">
@@ -617,6 +596,7 @@ export const MemoryUI = {
                             <span style="background:#f1f5f9;color:#64748b;padding:2px 8px;border-radius:10px;font-size:11px;"># ${this.escapeHtml(tags)}</span>
                         </div>
                         <div class="ev-body" style="font-size:13px;line-height:1.6;color:#334155;white-space:pre-wrap;word-break:break-word;">${this.escapeHtml(content)}</div>
+                        ${why}
                         <div class="ev-card-footer" style="display:flex;justify-content:flex-end;gap:14px;margin-top:10px;padding-top:8px;border-top:1px dashed #f1f5f9;color:#94a3b8;font-size:15px;cursor:pointer;">
                             <i class="ph-bold ph-share-network" onclick="window.PhoneUI.shareMemoryItem('${date}', 'daily')" title="发送到聊天"></i>
                             <i class="ph-bold ph-pencil-simple" onclick="window.PhoneUI.openEvEdit('${date}', 'daily')" title="编辑"></i>
@@ -646,6 +626,7 @@ export const MemoryUI = {
                     const item = data.permanent[key];
                     let content = (typeof item === 'string' ? item : item?.content || '').replace(/---/g, '\n').trim();
                     const tags = item?.tags || '永恒';
+                    const why = item?.why_remembered ? `<div style="margin-top:6px;font-size:11px;color:#818cf8;background:#f5f3ff;padding:4px 8px;border-radius:6px;">💭 心境: ${this.escapeHtml(item.why_remembered)}</div>` : '';
                     html += `
                     <div class="ev-card ev-permanent-card" style="background:linear-gradient(135deg,rgba(245,243,255,0.7),#fff);border:1px solid #ede9fe;border-radius:16px;padding:14px;box-shadow:0 2px 8px rgba(124,58,237,0.03);margin-bottom:10px;">
                         <div class="ev-card-header" style="display:flex;justify-content:space-between;font-size:12px;color:#8b5cf6;margin-bottom:8px;">
@@ -653,6 +634,7 @@ export const MemoryUI = {
                             <span style="background:#ede9fe;color:#7c3aed;padding:2px 8px;border-radius:10px;font-size:11px;">★ ${this.escapeHtml(tags)}</span>
                         </div>
                         <div class="ev-body" style="font-size:13px;line-height:1.6;color:#334155;white-space:pre-wrap;word-break:break-word;">${this.escapeHtml(content)}</div>
+                        ${why}
                         <div class="ev-card-footer" style="display:flex;justify-content:flex-end;gap:14px;margin-top:10px;padding-top:8px;border-top:1px dashed #ede9fe;color:#a78bfa;font-size:15px;cursor:pointer;">
                             <i class="ph-bold ph-share-network" onclick="window.PhoneUI.shareMemoryItem('${key}', 'permanent')" title="发送到聊天"></i>
                             <i class="ph-bold ph-pencil-simple" onclick="window.PhoneUI.openEvEdit('${key}', 'permanent')" title="编辑"></i>
@@ -740,7 +722,7 @@ export const MemoryUI = {
     }
 };
 
-// 🌟 全局纯净挂载
+// 🌟 全局挂载
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);

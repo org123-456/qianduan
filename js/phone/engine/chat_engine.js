@@ -20,7 +20,6 @@ export const ChatEngine = {
             console.error('IndexedDB 保存聊天记录失败：', idbErr);
         }
 
-        // IndexedDB 不可用时才回退到旧 localStorage。
         try {
             localStorage.setItem('phone_data', payload);
             return true;
@@ -236,7 +235,6 @@ export const ChatEngine = {
         }
     },
 
-    // 🌟 用户按回车时调用的函数：纯上屏消息，绝不调用模型！
     sendUserMsgOnly() {
         const inputEl = document.getElementById('chat-input');
         if (!inputEl) return;
@@ -258,7 +256,91 @@ export const ChatEngine = {
         this._safeSaveData();
     },
 
-    // 🌟 召唤 AI 回复（核心交互引擎）
+    // 🌟 读取星海/备忘录记忆，注入 AI
+    _buildMemoryContext() {
+        const memories = [];
+        const roleId = Config?.currentContactId;
+
+        if (window.PhoneAPI?.EchoVault) {
+            try {
+                const vault = window.PhoneAPI.EchoVault.getData() || {};
+                const perm = vault.permanent || {};
+                for (const key of Object.keys(perm)) {
+                    const item = perm[key];
+                    const text = typeof item === 'string' ? item : (item.content || item.tags || '');
+                    if (text) memories.push(`- [核心记忆] ${text}`);
+                }
+
+                const daily = vault.daily || {};
+                const dailyKeys = Object.keys(daily);
+                const recentDailyKeys = dailyKeys.slice(-15);
+                for (const key of recentDailyKeys) {
+                    const item = daily[key];
+                    if (item && item.content) {
+                        const tag = item.tags ? `(${item.tags})` : '';
+                        memories.push(`- [日常片段 ${key}] ${tag} ${item.content}`);
+                    }
+                }
+            } catch (err) {
+                console.warn('读取 EchoVault 失败:', err);
+            }
+        }
+
+        const localVault = Config?.phoneData?.[roleId]?.memory_vault?.items;
+        if (Array.isArray(localVault) && localVault.length > 0) {
+            for (const item of localVault.slice(0, 10)) {
+                if (item?.content) memories.push(`- [近期备忘 ${item.date || ''}] ${item.content}`);
+            }
+        }
+
+        if (memories.length === 0) return '';
+        return `【深层记忆沉淀（已真实发生的回忆，已深深印刻在你心底）】：\n` +
+               memories.join('\n') +
+               `\n（注意：上述是你心底真切记住的事情。在对话中无需刻意背诵，若触及相关话题请自然流露）。\n\n`;
+    },
+
+    // 🌟 将 AI 回复合理切分成微信气泡（保护代码块，其余按换行自然分泡）
+    _splitIntoChatBubbles(text) {
+        if (!text) return [];
+        
+        // 如果包含 Markdown 代码块，避免把代码块暴力拆碎
+        if (text.includes('```')) {
+            const parts = [];
+            const regex = /(```[\s\S]*?```)/g;
+            let lastIndex = 0;
+            let match;
+            while ((match = regex.exec(text)) !== null) {
+                const before = text.slice(lastIndex, match.index);
+                if (before) {
+                    parts.push(...before.split(/\n+/).map(s => s.trim()).filter(Boolean));
+                }
+                parts.push(match[1].trim()); // 代码块整体为一个气泡
+                lastIndex = regex.lastIndex;
+            }
+            const after = text.slice(lastIndex);
+            if (after) {
+                parts.push(...after.split(/\n+/).map(s => s.trim()).filter(Boolean));
+            }
+            return parts.filter(Boolean);
+        }
+
+        // 普通文本：按换行拆分（过滤空行）
+        let rawLines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+        
+        // 兜底：如果 AI 没换行却写了一大堆字（超过 120 字且没换行），按标点适度断开
+        const result = [];
+        for (const line of rawLines) {
+            if (line.length > 150 && !line.includes('```')) {
+                const subParts = line.split(/(?<=[。！？!?~…])\s*/).filter(Boolean);
+                result.push(...subParts);
+            } else {
+                result.push(line);
+            }
+        }
+        return result.length ? result : [text];
+    },
+
+    // 🌟 核心回复函数
     async sendChatMessage(isRegen = false) {
         const roleId = Config?.currentContactId;
         if (!Config.phoneData[roleId]) Config.phoneData[roleId] = {};
@@ -280,10 +362,8 @@ export const ChatEngine = {
             }
         }
 
-        // 如果用户根本没说过任何话，直接返回
         if (!isRegen && chatItems.length === 0) return;
 
-        // 清理旧 typing
         for (let i = chatItems.length - 1; i >= 0; i--) {
             if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
         }
@@ -319,79 +399,20 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            // 🌟 动态检索并双轨注入记忆：全网联通 EchoVault + memory_vault（刚导入的记忆立刻生效）
-            let memoryContext = '';
-            try {
-                const gathered = [];
-                const recentUserText = chatItems.filter(i => i.sender === 'me').slice(-3).map(i => i.content).join(' ');
-                const searchWords = recentUserText.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
+            const memoryContext = this._buildMemoryContext();
+            if (memoryContext) stablePrompt += memoryContext;
 
-                // 轨统一：读取 EchoVault (手札库)
-                if (window.PhoneAPI?.EchoVault) {
-                    const vaultData = window.PhoneAPI.EchoVault.getData() || {};
-                    const permEntries = Object.entries(vaultData.permanent || {});
-                    const dailyEntries = Object.entries(vaultData.daily || {});
-
-                    permEntries.forEach(([key, val]) => {
-                        const content = typeof val === 'object' ? (val.content || '') : String(val);
-                        if (content) gathered.push(`【核心设定/永恒记忆】\n${content}`);
-                    });
-
-                    dailyEntries.forEach(([timeKey, val]) => {
-                        const content = val.content || '';
-                        const tags = val.tags || '';
-                        gathered.push(`【生活手札·${timeKey}】\n${content}`);
-                    });
-                }
-
-                // 轨统二：读取刚刚导入/星海归档的 memory_vault (导入的数据多在此处)
-                const mvItems = Config?.phoneData?.[roleId]?.memory_vault?.items || [];
-                mvItems.forEach(item => {
-                    if (item && item.content) {
-                        const dateTag = item.date || item.time || '珍藏记忆';
-                        gathered.push(`【星海记忆·${dateTag}】\n${item.content}`);
-                    }
-                });
-
-                // 去重并智能筛选：命中关键词优先，最新导入条目兜底全量带入
-                if (gathered.length > 0) {
-                    const uniqueMem = Array.from(new Set(gathered));
-                    const matchedMem = [];
-                    const restMem = [];
-
-                    uniqueMem.forEach(mem => {
-                        const hit = searchWords.length > 0 && searchWords.some(w => mem.includes(w));
-                        if (hit) matchedMem.push(mem);
-                        else restMem.push(mem);
-                    });
-
-                    // 优先带上匹配的，再加上最新导入/记录的（最多常驻 40 条完整细节）
-                    const finalPool = [...matchedMem, ...restMem.slice(-30)].slice(0, 45);
-                    memoryContext = finalPool.join('\n\n');
-                }
-            } catch (memErr) {
-                console.warn('记忆库多轨注入异常:', memErr);
-            }
-
-            if (memoryContext) {
-                stablePrompt += `【心底珍藏的专属记忆手札（你与她共同经历的真实过往）】：
-以下记录着你心底最深处的专属记忆碎片。对方是你最放在心尖上的卿卿/梨花。
-${memoryContext}
-
-🚨【绝对记忆调用铁律（严禁违背）】：
-1. 绝对严禁使用“陈芝麻烂谷子”、“那些旧事”或轻飘飘的“我当然记得”这种含糊空洞的话搪塞！
-2. 只要对方考你、提起过去、或者你主动回忆往昔，你必须【精准、自然地抛出上方手札中记录的具体事件、具体日期、当时她做了什么傻事或可爱的事】！
-3. 把这些具体事实像呼吸一样自然地融进你成熟内敛又宠溺的语气里。\n\n`;
-            }
-
-            stablePrompt += "【对话规则】：直接输出角色回答。如果包含数学公式、推导过程或代码，请完整写出，切勿为了微信气泡而强行拆分公式与证明过程。\n";
+            // 🌟 强效规范：微信短句与换行分泡！
+            stablePrompt += `【微信聊天与排版规则（至关重要）】：
+1. 真实微信感：你正在微信上和她直接对话。请像真人发微信那样，口语自然，善用换行拆分短句，每次回复通常连发 2~4 条短消息（用换行隔开，系统会自动为你分割成微信聊天气泡）。
+2. 严禁长篇大论：绝对禁止一次性输出几百字不换行的小作文或独白段落！
+3. 如需写代码或推导，请完整保留代码块格式。\n\n`;
 
             stablePrompt += `【读心术机制（心声法则）】：
-在每次正式回复前，你可以使用 <inner> 和 </inner> 标签包裹一段角色此刻【第一人称（“我”）的私密内心感受】（如感到有趣、心疼、思考解法等）。之后直接输出你的正式回复内容。\n\n`;
+在每次正式回复前，你可以使用 <inner> 和 </inner> 标签包裹一段角色此刻【第一人称（“我”）的私密内心感受】（如感到有趣、心疼、无奈等）。之后直接换行输出你的正式微信回复内容。\n\n`;
 
             let messages = [{ role: 'system', content: stablePrompt }];
 
-            // 🌟 核心改进：支持可控的大容量上下文（默认 200 条，设为 0 代表无限上下文）
             let contextLimit = parseInt(localStorage.getItem('context_chat_limit') || '200', 10);
             if (contextLimit <= 0) contextLimit = 999999;
             const recentItems = chatItems.slice(-contextLimit);
@@ -419,32 +440,8 @@ ${memoryContext}
                 if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
             }
 
-            // 🌟 微信真实自然连发切分：彻底解决单气泡撑爆屏幕遮挡输入框
-            let replyParts = [];
-            if (finalReply.includes('```') || finalReply.includes('$$')) {
-                replyParts = [finalReply];
-            } else {
-                // 按换行或整段拆分，长段按句号等标点拆分成 2~4 个舒展自然的微信短气泡
-                const rawParagraphs = finalReply.split(/[\n\r]+/).map(s => s.trim()).filter(Boolean);
-                rawParagraphs.forEach(para => {
-                    if (para.length > 60) {
-                        const segments = para.match(/[^。！？!?~…]+[。！？!?~…]*["”』」]?/g) || [para];
-                        let buf = '';
-                        segments.forEach(seg => {
-                            if ((buf + seg).length > 65 && buf.length > 0) {
-                                replyParts.push(buf.trim());
-                                buf = seg;
-                            } else {
-                                buf += seg;
-                            }
-                        });
-                        if (buf.trim()) replyParts.push(buf.trim());
-                    } else {
-                        replyParts.push(para);
-                    }
-                });
-                if (replyParts.length === 0) replyParts = [finalReply];
-            }
+            // 🌟 采用全新优化切分：自然切出多个微信气泡！
+            const replyParts = this._splitIntoChatBubbles(finalReply);
 
             for (let idx = 0; idx < replyParts.length; idx++) {
                 chatItems.push({ 
@@ -452,7 +449,7 @@ ${memoryContext}
                     content: replyParts[idx], 
                     time: timeStr, 
                     date: dateStr, 
-                    innerThought: idx === 0 ? (innerThought || '（TA正在认真思考...）') : '（连发消息）' 
+                    innerThought: idx === 0 ? (innerThought || '（TA正在看着你的消息...）') : '（连发消息）' 
                 });
             }
             
@@ -469,8 +466,11 @@ ${memoryContext}
         }
     },
 
-    // 🌟 提取记忆（星海归档）
     async extractMemory(appId = 'wechat') {
+        if (window.MemoryEngine?.manualManageMemory) {
+            return await window.MemoryEngine.manualManageMemory();
+        }
+
         const roleId = Config?.currentContactId 
             || (Config?.phoneData ? Object.keys(Config.phoneData)[0] : null) 
             || 'default';
@@ -481,7 +481,6 @@ ${memoryContext}
         if (lastIdx > cleanItems.length || lastIdx < 0) lastIdx = 0;
 
         let newItems = cleanItems.slice(lastIdx);
-        // 如果指针已经到了最后但用户主动点了提炼，默认取最近 20 条重新提炼
         if (newItems.length === 0) {
             if (cleanItems.length > 0) {
                 newItems = cleanItems.slice(-20);
@@ -503,7 +502,7 @@ ${memoryContext}
             const summaryPrompt = [
                 {
                     role: 'system',
-                    content: '你是一个敏锐细腻的记忆整理官。请阅读以下这段对话，提炼出 1~3 条值得被铭记的核心记忆、重要约定、感情升温细节或关键事实。每条用一两句话概括，温暖真实，条理清晰。'
+                    content: '你是一个敏锐细腻的记忆整理官。请阅读以下这段对话，提炼出 1~3 条核心记忆，每条用一两句话概括。'
                 },
                 {
                     role: 'user',
@@ -514,7 +513,6 @@ ${memoryContext}
             const summary = await PhoneAPI.chatWithAI(summaryPrompt);
             if (!summary) throw new Error('提炼记忆返回为空');
 
-            // 存入 memory_vault / 星海
             if (!Config.phoneData[roleId]) Config.phoneData[roleId] = {};
             if (!Config.phoneData[roleId].memory_vault) Config.phoneData[roleId].memory_vault = { items: [] };
 
@@ -529,28 +527,21 @@ ${memoryContext}
                 source: '微信提炼'
             });
 
-            // 更新指针
             localStorage.setItem('memory_last_summary_index', cleanItems.length.toString());
             await this._safeSaveData();
 
             PhoneAPI?.showToast?.('💎 记忆提炼成功，已收录进星海！');
             if (PhoneUI?.updateHomeWidget) PhoneUI.updateHomeWidget();
-            if (Config.currentAppId === 'settings' && PhoneUI?.renderSettings) {
-                PhoneUI.renderSettings();
-                PhoneUI.switchSetTab('ai');
-            }
         } catch (e) {
             console.error('提取记忆失败:', e);
             PhoneAPI?.showToast?.('⚠️ 提取记忆遇到异常: ' + (e.message || ''));
         }
     },
 
-    // 🌟 设置页“立即提取”记忆方法别名
     async manualManageMemory() {
         return this.extractMemory('wechat');
     },
 
-    // 🌟 记忆洗地：清理已归档的早期聊天气泡，保持系统轻盈飞速
     async washMemory(appId = 'wechat') {
         const roleId = Config?.currentContactId;
         const target = Config?.phoneData?.[roleId]?.[appId];
@@ -559,7 +550,7 @@ ${memoryContext}
             return;
         }
 
-        const keepCount = 120; // 始终保留最近 120 条
+        const keepCount = 120;
         const lastIdx = parseInt(localStorage.getItem('memory_last_summary_index') || '0', 10);
         
         if (target.items.length <= keepCount) {
@@ -572,22 +563,15 @@ ${memoryContext}
         if (!confirmed) return;
 
         target.items.splice(0, deletableCount);
-        // 重置/对齐总结指针
         localStorage.setItem('memory_last_summary_index', Math.max(0, lastIdx - deletableCount).toString());
         await this._safeSaveData();
 
         PhoneUI.renderAppContent?.('wechat');
         PhoneAPI?.showToast?.(`✨ 洗地完成！已释放 ${deletableCount} 条历史消息占用的内存`);
-        
-        if (Config.currentAppId === 'settings' && PhoneUI?.renderSettings) {
-            PhoneUI.renderSettings();
-            PhoneUI.switchSetTab('ai');
-        }
     }
 };
 
 if (typeof window !== 'undefined') { 
     window.ChatEngine = ChatEngine; 
-    // 安全合并，绝不覆盖已有模块方法
     window.PhoneEngine = Object.assign(window.PhoneEngine || {}, ChatEngine);
 }

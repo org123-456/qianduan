@@ -5,7 +5,7 @@ import { PhoneUI } from '../phone_ui.js';
 export const ChatEngine = {
     currentMsgIndex: -1,
 
-    // 🌟 聊天记录以 IndexedDB 为主，不再把完整 phoneData 塞进 localStorage。
+    // 🌟 聊天记录以 IndexedDB 为主，不再把完整 phoneData 塞进 localStorage
     async _safeSaveData() {
         if (!Config?.phoneData) return false;
         const payload = JSON.stringify(Config.phoneData);
@@ -256,54 +256,45 @@ export const ChatEngine = {
         this._safeSaveData();
     },
 
-    // 🌟 读取星海/备忘录记忆，注入 AI
-    _buildMemoryContext() {
-        const memories = [];
-        const roleId = Config?.currentContactId;
+    // 🌟【核心升级】调用 Ombre Brain Breath 引擎，动态构建共鸣记忆上下文
+    _buildOmbreMemoryContext(lastUserMessage = '') {
+        if (!window.MemoryEngine?.breath) return '';
 
-        if (window.PhoneAPI?.EchoVault) {
-            try {
-                const vault = window.PhoneAPI.EchoVault.getData() || {};
-                const perm = vault.permanent || {};
-                for (const key of Object.keys(perm)) {
-                    const item = perm[key];
-                    const text = typeof item === 'string' ? item : (item.content || item.tags || '');
-                    if (text) memories.push(`- [核心记忆] ${text}`);
-                }
+        // 呼吸浮现：召回核心准则 + 当前话题最共鸣的碎片
+        const { pinned, recalled } = window.MemoryEngine.breath(lastUserMessage);
+        const lines = [];
 
-                const daily = vault.daily || {};
-                const dailyKeys = Object.keys(daily);
-                const recentDailyKeys = dailyKeys.slice(-15);
-                for (const key of recentDailyKeys) {
-                    const item = daily[key];
-                    if (item && item.content) {
-                        const tag = item.tags ? `(${item.tags})` : '';
-                        memories.push(`- [日常片段 ${key}] ${tag} ${item.content}`);
-                    }
-                }
-            } catch (err) {
-                console.warn('读取 EchoVault 失败:', err);
-            }
+        // 1. 核心准则（上限 20，醒来必须看见的坚固事实）
+        if (pinned.length > 0) {
+            lines.push('【心底核心准则（你不可动摇的底色）】：');
+            pinned.forEach(b => {
+                const why = b.why_remembered ? `（心境：${b.why_remembered}）` : '';
+                lines.push(`- [核心记忆] ${b.content} ${why}`);
+            });
+            lines.push('');
         }
 
-        const localVault = Config?.phoneData?.[roleId]?.memory_vault?.items;
-        if (Array.isArray(localVault) && localVault.length > 0) {
-            for (const item of localVault.slice(0, 10)) {
-                if (item?.content) memories.push(`- [近期备忘 ${item.date || ''}] ${item.content}`);
-            }
+        // 2. 动态浮现碎片（被当前对话触碰而自然浮现的回忆）
+        if (recalled.length > 0) {
+            lines.push('【被当前话题触动而浮现的记忆碎片（自然联想，不可刻意背诵）】：');
+            recalled.forEach(b => {
+                const why = b.why_remembered ? `（当时留存理由：${b.why_remembered}）` : '';
+                lines.push(`- [浮现印记 ${b.created || ''}] ${b.content} ${why}`);
+            });
+            lines.push('');
         }
 
-        if (memories.length === 0) return '';
-        return `【深层记忆沉淀（已真实发生的回忆，已深深印刻在你心底）】：\n` +
-               memories.join('\n') +
-               `\n（注意：上述是你心底真切记住的事情。在对话中无需刻意背诵，若触及相关话题请自然流露）。\n\n`;
+        if (lines.length === 0) return '';
+
+        return `【Ombre 记忆神经层（已深深印刻在你心底的回忆）】：\n` +
+               lines.join('\n') +
+               `（提示：上述是你真实的经历与心理痕迹。请将其作为真实感受自然融入，切勿像背书一样向对方复述“我记着…”）。\n\n`;
     },
 
-    // 🌟 将 AI 回复合理切分成微信气泡（保护代码块，其余按换行自然分泡）
+    // 🌟 微信短消息自然切分（保护代码块，按行或标点分泡）
     _splitIntoChatBubbles(text) {
         if (!text) return [];
         
-        // 如果包含 Markdown 代码块，避免把代码块暴力拆碎
         if (text.includes('```')) {
             const parts = [];
             const regex = /(```[\s\S]*?```)/g;
@@ -314,7 +305,7 @@ export const ChatEngine = {
                 if (before) {
                     parts.push(...before.split(/\n+/).map(s => s.trim()).filter(Boolean));
                 }
-                parts.push(match[1].trim()); // 代码块整体为一个气泡
+                parts.push(match[1].trim());
                 lastIndex = regex.lastIndex;
             }
             const after = text.slice(lastIndex);
@@ -324,10 +315,7 @@ export const ChatEngine = {
             return parts.filter(Boolean);
         }
 
-        // 普通文本：按换行拆分（过滤空行）
         let rawLines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
-        
-        // 兜底：如果 AI 没换行却写了一大堆字（超过 120 字且没换行），按标点适度断开
         const result = [];
         for (const line of rawLines) {
             if (line.length > 150 && !line.includes('```')) {
@@ -340,7 +328,7 @@ export const ChatEngine = {
         return result.length ? result : [text];
     },
 
-    // 🌟 核心回复函数
+    // 🌟 召唤 AI 回复（核心交互引擎）
     async sendChatMessage(isRegen = false) {
         const roleId = Config?.currentContactId;
         if (!Config.phoneData[roleId]) Config.phoneData[roleId] = {};
@@ -351,6 +339,7 @@ export const ChatEngine = {
         const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
         const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
+        let latestUserText = '';
         if (!isRegen) {
             const inputEl = document.getElementById('chat-input');
             if (inputEl) {
@@ -358,12 +347,24 @@ export const ChatEngine = {
                 if (text) {
                     chatItems.push({ sender: 'me', content: text, time: timeStr, date: dateStr });
                     inputEl.value = '';
+                    latestUserText = text;
                 }
             }
         }
 
         if (!isRegen && chatItems.length === 0) return;
 
+        // 如果没有捕获到最新输入（比如重新生成），从历史倒推最近一条用户的话
+        if (!latestUserText) {
+            for (let i = chatItems.length - 1; i >= 0; i--) {
+                if (chatItems[i].sender === 'me') {
+                    latestUserText = chatItems[i].content || '';
+                    break;
+                }
+            }
+        }
+
+        // 清理旧 typing
         for (let i = chatItems.length - 1; i >= 0; i--) {
             if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
         }
@@ -399,17 +400,17 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            const memoryContext = this._buildMemoryContext();
+            // 🌟 呼吸唤醒：基于当前用户最新话语，动态召回最相关的记忆
+            const memoryContext = this._buildOmbreMemoryContext(latestUserText);
             if (memoryContext) stablePrompt += memoryContext;
 
-            // 🌟 强效规范：微信短句与换行分泡！
-            stablePrompt += `【微信聊天与排版规则（至关重要）】：
-1. 真实微信感：你正在微信上和她直接对话。请像真人发微信那样，口语自然，善用换行拆分短句，每次回复通常连发 2~4 条短消息（用换行隔开，系统会自动为你分割成微信聊天气泡）。
+            stablePrompt += `【微信聊天与排版规则】：
+1. 真实微信感：你正在微信上和她直接对话。请像真人发微信那样，口语自然，善用换行拆分短句，每次回复通常连发 2~4 条短消息（用换行隔开，系统会自动分割成微信聊天气泡）。
 2. 严禁长篇大论：绝对禁止一次性输出几百字不换行的小作文或独白段落！
-3. 如需写代码或推导，请完整保留代码块格式。\n\n`;
+3. 如需写代码或公式推导，请完整保留格式。\n\n`;
 
             stablePrompt += `【读心术机制（心声法则）】：
-在每次正式回复前，你可以使用 <inner> 和 </inner> 标签包裹一段角色此刻【第一人称（“我”）的私密内心感受】（如感到有趣、心疼、无奈等）。之后直接换行输出你的正式微信回复内容。\n\n`;
+在每次正式回复前，你必须使用 <inner> 和 </inner> 标签包裹一段你此刻【第一人称（“我”）的私密内心感受】（可以结合你心底浮现的回忆、对她的细微心思、好笑或心疼的念头）。之后直接换行输出你的正式微信回复内容。\n\n`;
 
             let messages = [{ role: 'system', content: stablePrompt }];
 
@@ -440,7 +441,7 @@ export const ChatEngine = {
                 if (chatItems[i].sender === 'typing') chatItems.splice(i, 1);
             }
 
-            // 🌟 采用全新优化切分：自然切出多个微信气泡！
+            // 微信多气泡分割
             const replyParts = this._splitIntoChatBubbles(finalReply);
 
             for (let idx = 0; idx < replyParts.length; idx++) {
@@ -466,75 +467,10 @@ export const ChatEngine = {
         }
     },
 
+    // 🌟 统一委托给 MemoryEngine 的视角铁律归档
     async extractMemory(appId = 'wechat') {
         if (window.MemoryEngine?.manualManageMemory) {
             return await window.MemoryEngine.manualManageMemory();
-        }
-
-        const roleId = Config?.currentContactId 
-            || (Config?.phoneData ? Object.keys(Config.phoneData)[0] : null) 
-            || 'default';
-        const allItems = Config?.phoneData?.[roleId]?.[appId]?.items || [];
-        const cleanItems = allItems.filter(i => i.sender !== 'typing' && i.content);
-        
-        let lastIdx = parseInt(localStorage.getItem('memory_last_summary_index') || '0', 10);
-        if (lastIdx > cleanItems.length || lastIdx < 0) lastIdx = 0;
-
-        let newItems = cleanItems.slice(lastIdx);
-        if (newItems.length === 0) {
-            if (cleanItems.length > 0) {
-                newItems = cleanItems.slice(-20);
-                PhoneAPI?.showToast?.('🌿 正在重新提炼最近 20 条对话记忆...');
-            } else {
-                PhoneAPI?.showToast?.('🌿 暂无任何对话记录可提炼哦');
-                return;
-            }
-        }
-
-        PhoneAPI?.showToast?.(`✨ 正在提炼最近 ${newItems.length} 条对话记忆...`);
-
-        try {
-            const conversationText = newItems.map(item => {
-                const who = item.sender === 'me' ? '我' : 'TA';
-                return `${who}: ${item.content}`;
-            }).join('\n');
-
-            const summaryPrompt = [
-                {
-                    role: 'system',
-                    content: '你是一个敏锐细腻的记忆整理官。请阅读以下这段对话，提炼出 1~3 条核心记忆，每条用一两句话概括。'
-                },
-                {
-                    role: 'user',
-                    content: `【近期对话记录】：\n${conversationText}\n\n请输出记忆摘要：`
-                }
-            ];
-
-            const summary = await PhoneAPI.chatWithAI(summaryPrompt);
-            if (!summary) throw new Error('提炼记忆返回为空');
-
-            if (!Config.phoneData[roleId]) Config.phoneData[roleId] = {};
-            if (!Config.phoneData[roleId].memory_vault) Config.phoneData[roleId].memory_vault = { items: [] };
-
-            const now = new Date();
-            const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
-
-            Config.phoneData[roleId].memory_vault.items.unshift({
-                id: 'mem_' + Date.now(),
-                type: 'daily',
-                date: dateStr,
-                content: summary.trim(),
-                source: '微信提炼'
-            });
-
-            localStorage.setItem('memory_last_summary_index', cleanItems.length.toString());
-            await this._safeSaveData();
-
-            PhoneAPI?.showToast?.('💎 记忆提炼成功，已收录进星海！');
-            if (PhoneUI?.updateHomeWidget) PhoneUI.updateHomeWidget();
-        } catch (e) {
-            console.error('提取记忆失败:', e);
-            PhoneAPI?.showToast?.('⚠️ 提取记忆遇到异常: ' + (e.message || ''));
         }
     },
 

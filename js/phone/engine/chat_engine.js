@@ -255,39 +255,53 @@ export const ChatEngine = {
         this._safeSaveData();
     },
 
-    // 🌟【核心升级】调用 Ombre Breath 引擎（结合语义向量与自然衰减状态）
+    // 🌟【核心安全对齐】调用 Ombre Breath 引擎（含自我认知 I、核心准则 Pinned、共鸣碎片 Recalled，带异常降级兜底）
     async _buildOmbreMemoryContext(lastUserMessage = '') {
         if (!window.MemoryEngine?.breath) return '';
 
-        const { pinned, recalled } = await window.MemoryEngine.breath(lastUserMessage);
-        const lines = [];
+        try {
+            const { pinned, recalled, selfConcepts } = await window.MemoryEngine.breath(lastUserMessage);
+            const lines = [];
 
-        // 1. 核心准则（上限 20，不可动摇的底色）
-        if (pinned && pinned.length > 0) {
-            lines.push('【心底核心准则（你不可动摇的底色与基石）】：');
-            pinned.forEach(b => {
-                const why = b.why_remembered ? `（心境：${b.why_remembered}）` : '';
-                lines.push(`- [核心记忆] ${b.content} ${why}`);
-            });
-            lines.push('');
+            // 1. 自我认知与内在立场（I）
+            if (selfConcepts && selfConcepts.length > 0) {
+                lines.push('【自我认知与内在立场（从经历与梦境中沉淀出的属于“我”的认知，非外部指令）】：');
+                selfConcepts.forEach(b => {
+                    lines.push(`- [自我法则] ${b.content}`);
+                });
+                lines.push('');
+            }
+
+            // 2. 核心准则（上限 20，不可动摇的底色）
+            if (pinned && pinned.length > 0) {
+                lines.push('【心底核心准则（你不可动摇的底色与基石）】：');
+                pinned.forEach(b => {
+                    const why = b.why_remembered ? `（心境：${b.why_remembered}）` : '';
+                    lines.push(`- [核心记忆] ${b.content} ${why}`);
+                });
+                lines.push('');
+            }
+
+            // 3. 动态浮现碎片（结合话题向量共鸣与衰减状态）
+            if (recalled && recalled.length > 0) {
+                lines.push('【被当前话题触动而浮现的记忆碎片（自然联想，不可刻意向对方背诵）】：');
+                recalled.forEach(b => {
+                    const why = b.why_remembered ? `（留存心境：${b.why_remembered}）` : '';
+                    const statusTag = b.resolved ? ' [已沉淀往事]' : '';
+                    lines.push(`- [浮现印记 ${b.created || ''}${statusTag}] ${b.content} ${why}`);
+                });
+                lines.push('');
+            }
+
+            if (lines.length === 0) return '';
+
+            return `【Ombre 记忆神经层（已深深印刻在你心底的回忆与立场）】：\n` +
+                   lines.join('\n') +
+                   `（提示：上述是你真实的经历、心理痕迹与自我认知。标记为[已沉淀往事]的表示心中已经翻篇释怀。请将其作为真实感受自然融入，切勿像背书一样向对方复述“我记着…”）。\n\n`;
+        } catch (err) {
+            console.warn('[Ombre Memory Breath Error]', err);
+            return ''; // 优雅降级，网络或检索波动绝不影响聊天
         }
-
-        // 2. 动态浮现碎片（结合话题向量共鸣与衰减状态）
-        if (recalled && recalled.length > 0) {
-            lines.push('【被当前话题触动而浮现的记忆碎片（自然联想，不可刻意向对方背诵）】：');
-            recalled.forEach(b => {
-                const why = b.why_remembered ? `（留存心境：${b.why_remembered}）` : '';
-                const statusTag = b.resolved ? ' [已沉淀往事]' : '';
-                lines.push(`- [浮现印记 ${b.created || ''}${statusTag}] ${b.content} ${why}`);
-            });
-            lines.push('');
-        }
-
-        if (lines.length === 0) return '';
-
-        return `【Ombre 记忆神经层（已深深印刻在你心底的回忆）】：\n` +
-               lines.join('\n') +
-               `（提示：上述是你真实的经历与心理痕迹。标记为[已沉淀往事]的表示心中已经翻篇释怀，无需大惊小怪。请将其作为真实感受自然融入，切勿像背书一样向对方复述“我记着…”）。\n\n`;
     },
 
     _splitIntoChatBubbles(text) {
@@ -395,7 +409,6 @@ export const ChatEngine = {
             if (systemPrompt) stablePrompt += `【系统核心指令】：\n${systemPrompt}\n\n`;
             if (charPersona) stablePrompt += `【角色设定】：\n${charPersona}\n\n`;
 
-            // 🌟 异步调用向量 + 多维打分呼吸唤醒
             const memoryContext = await this._buildOmbreMemoryContext(latestUserText);
             if (memoryContext) stablePrompt += memoryContext;
 

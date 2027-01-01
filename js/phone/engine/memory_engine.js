@@ -134,7 +134,8 @@ function layout(nodes, links, softlinks) {
       dx *= inv; dy *= inv; dz *= inv; fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
     for (const [i, j, k, rest] of edges) {
-      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[j].z;
+      // 🌟【修复 2】：严格按三维向量差计算边力，修复 dz 算式
+      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[i].z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01, f = k * (dist - rest) / dist;
       fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
@@ -586,7 +587,8 @@ export const MemoryEngine = {
     return String(text).replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').toLowerCase();
   },
 
-  _normalizeOmbreBucket(raw, id, type = 'dynamic') {
+  // 🌟【修复 3】：挂载 _vaultKey 与 _section，解决真实数据库键名与 ID 脱节问题
+  _normalizeOmbreBucket(raw, id, type = 'dynamic', section = 'daily') {
     if (!raw) return null;
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
     const content = typeof raw === 'string' ? raw : (raw.content || raw.text || raw.summary || '');
@@ -594,6 +596,8 @@ export const MemoryEngine = {
     
     const bucket = {
       id: raw.id || id,
+      _vaultKey: id, // 原始数据库真实存储键
+      _section: section, // daily | permanent
       title: raw.title || tags[0] || (type === 'permanent' ? '核心准则' : (type === 'i' ? '自我认知' : '心底印记')),
       content: content,
       tags: tags,
@@ -618,6 +622,7 @@ export const MemoryEngine = {
     return bucket;
   },
 
+  // 🌟【修复 3】：传出精准的所属分区和真实存储键
   getAllBuckets() {
     const buckets = [];
     if (!window.PhoneAPI?.EchoVault) return buckets;
@@ -625,18 +630,17 @@ export const MemoryEngine = {
     const vault = window.PhoneAPI.EchoVault.getData() || {};
     const perm = vault.permanent || {};
     for (const key of Object.keys(perm)) {
-      const b = this._normalizeOmbreBucket(perm[key], key, 'permanent');
+      const b = this._normalizeOmbreBucket(perm[key], key, 'permanent', 'permanent');
       if (b) buckets.push(b);
     }
     const daily = vault.daily || {};
     for (const key of Object.keys(daily)) {
-      const b = this._normalizeOmbreBucket(daily[key], key, daily[key]?.type || 'dynamic');
+      const b = this._normalizeOmbreBucket(daily[key], key, daily[key]?.type || 'dynamic', 'daily');
       if (b) buckets.push(b);
     }
     return buckets;
   },
 
-  // 🌟【严密修复】防同日覆盖 + 内容指纹查重，128条记忆完整安全落库
   importJsonMemories(rawJson) {
     let list = [];
     try {
@@ -674,7 +678,7 @@ export const MemoryEngine = {
       if (!content || !content.trim()) return;
 
       const fp = this._cleanFingerprint(content);
-      if (existingFps.has(fp)) return; // 智能去重
+      if (existingFps.has(fp)) return;
 
       const title = item.title || item.name || (item.tags ? (Array.isArray(item.tags) ? item.tags[0] : item.tags.split(/[,，]/)[0]) : '昔日记忆');
       const baseDate = item.date || item.created || `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
@@ -703,7 +707,6 @@ export const MemoryEngine = {
         const pKey = item.metadata?.anchor_key || bucket.title || bucket.id;
         vault.permanent[pKey] = bucket;
       } else {
-        // 关键：加防撞时间戳键名，保证同天多条一条不漏
         let dKey = item.metadata?.record_date || item.date || item.created || baseDate;
         if (vault.daily[dKey]) {
           dKey = `${dKey}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
@@ -725,7 +728,6 @@ export const MemoryEngine = {
     return count;
   },
 
-  // 纯词法/时效快速初筛（同步），用于规避高并发
   _prefilterScore(bucket, query, qValence = 0.5, qArousal = 0.4) {
     const qLower = (query || '').toLowerCase().trim();
     if (!qLower) return 0;
@@ -764,7 +766,6 @@ export const MemoryEngine = {
     return score;
   },
 
-  // 🌟【严密修复】两阶段规划搜索：初筛出 Top 12，只对这 12 条发向量探测，彻底根治 429 限流
   async breath(queryText = '') {
     const allBuckets = this.getAllBuckets();
     if (!allBuckets.length) return { pinned: [], recalled: [], selfConcepts: [] };
@@ -776,15 +777,13 @@ export const MemoryEngine = {
     if (queryText && queryText.trim()) {
       const unpinned = allBuckets.filter(b => !b.pinned && !b.anchor && !b.dont_surface && b.type !== 'i');
 
-      // 阶段 1：词法/时效快速初筛（完全不发网络请求）
       const preScored = unpinned.map(b => ({
         bucket: b,
         baseScore: this._prefilterScore(b, queryText)
       }));
       preScored.sort((a, b) => b.baseScore - a.baseScore);
-      const topCandidates = preScored.slice(0, 12); // 限制探测窗口为前 12 条
+      const topCandidates = preScored.slice(0, 12);
 
-      // 阶段 2：向量语义探测（只算 1 次 query + 最多 12 次候选向量）
       let queryVec = null;
       try {
         queryVec = await embeddingEngine.getEmbedding(queryText);
@@ -815,10 +814,17 @@ export const MemoryEngine = {
     return { pinned, recalled, selfConcepts };
   },
 
+  // 🌟【修复 3】：优先使用 _vaultKey 检索真实数据库条目，彻底杜绝回写空转
   touch(bucketId, ripple = true) {
     if (!window.PhoneAPI?.EchoVault) return;
     const vault = window.PhoneAPI.EchoVault.getData() || {};
+    
     let target = vault.daily?.[bucketId] || vault.permanent?.[bucketId];
+    if (!target) {
+      const hit = this.getAllBuckets().find(b => b.id === bucketId);
+      const realKey = hit?._vaultKey;
+      if (realKey) target = vault.daily?.[realKey] || vault.permanent?.[realKey];
+    }
     if (!target) return;
 
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -879,6 +885,7 @@ export const MemoryEngine = {
     return selected;
   },
 
+  // 🌟【修复 3】：triggerDream 结合 _vaultKey 精确回写见证日期，见证 3 次稳健升级为 I
   async triggerDream() {
     window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
     const allBuckets = this.getAllBuckets();
@@ -970,14 +977,16 @@ ${crystalHint}
       };
 
       for (const b of candidates) {
-        if (b.i_stage === 'candidate' && vault.daily[b.id]) {
-          const dates = vault.daily[b.id].i_dream_dates || [];
+        const targetKey = b._vaultKey || b.id;
+        const targetItem = vault.daily?.[targetKey];
+        if (b.i_stage === 'candidate' && targetItem) {
+          const dates = targetItem.i_dream_dates || [];
           if (!dates.includes(todayStr)) {
             dates.push(todayStr);
-            vault.daily[b.id].i_dream_dates = dates;
+            targetItem.i_dream_dates = dates;
             if (dates.length >= 3) {
-              vault.daily[b.id].i_stage = 'promoted';
-              vault.daily[b.id].type = 'i';
+              targetItem.i_stage = 'promoted';
+              targetItem.type = 'i';
               console.log(`[Ombre I-System] 记忆【${b.title}】历经3次梦境考验，正式升华为自我认知！`);
             }
           }
@@ -1061,14 +1070,16 @@ ${crystalHint}
     return await this.autoManageMemory(true);
   },
 
+  // 🌟【修复 4】：按 roleId 拆分进度键名，杜绝多角色串流冲突
   async autoManageMemory(force = false) {
     if (this._isSummarizing) return;
 
-    const roleId = window.Config?.currentContactId;
+    const roleId = window.Config?.currentContactId || 'default';
+    const summaryKey = `memory_last_summary_index_${roleId}`;
     const items = window.Config?.phoneData?.[roleId]?.wechat?.items || [];
     const cleanItems = items.filter(i => i.sender !== 'typing' && i.content);
 
-    const lastIndex = parseInt(localStorage.getItem('memory_last_summary_index') || '0', 10);
+    const lastIndex = parseInt(localStorage.getItem(summaryKey) ?? localStorage.getItem('memory_last_summary_index') ?? '0', 10);
     const threshold = parseInt(localStorage.getItem('memory_auto_threshold') || '15', 10);
     const unsummarizedCount = cleanItems.length - lastIndex;
     
@@ -1118,7 +1129,7 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
       const rawText = reply.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```[\s\S]*?```/g, '').replace(/```/g, '').trim();
 
       if (rawText.includes('NONE')) {
-        localStorage.setItem('memory_last_summary_index', cleanItems.length.toString());
+        localStorage.setItem(summaryKey, cleanItems.length.toString());
         if (force) window.PhoneAPI?.showToast?.("✅ 对话已审阅，心境依然如初");
         return;
       }
@@ -1177,7 +1188,7 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
         }
       });
 
-      localStorage.setItem('memory_last_summary_index', cleanItems.length.toString());
+      localStorage.setItem(summaryKey, cleanItems.length.toString());
 
       if (added > 0) {
         DecayEngine.runDecayCycle(data);

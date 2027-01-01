@@ -155,7 +155,7 @@ function layout(nodes, links, softlinks) {
       dx *= inv; dy *= inv; dz *= inv; fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
     for (const [i, j, k, rest] of edges) {
-      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[j].z;
+      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[j].z; // 修：原来是 j 减 j，永远为 0
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01, f = k * (dist - rest) / dist;
       fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
@@ -166,6 +166,12 @@ function layout(nodes, links, softlinks) {
       nodes[i].x += Math.max(-10, Math.min(10, fx[i])) * cool; nodes[i].y += Math.max(-10, Math.min(10, fy[i])) * cool; nodes[i].z += Math.max(-10, Math.min(10, fz[i])) * cool;
     }
   }
+  // 整片星海收进固定的盒子里：记忆越多也不会散出屏幕、不会有星星贴到镜头上
+  const fit = (axis, limit) => {
+    const far = nodes.map(n => Math.abs(n[axis])).sort((a, b) => a - b)[Math.floor(N * 0.92)] || 1;
+    nodes.forEach(n => { n[axis] = limit * 1.25 * Math.tanh(n[axis] / far * 0.9); });
+  };
+  fit("x", 105); fit("y", 170); fit("z", 95);
 }
 
 const _bodyCache = {};
@@ -174,11 +180,14 @@ function bodyTexture(col) {
   if (_bodyCache[key]) return _bodyCache[key];
   const S = 256, cv = document.createElement("canvas"); cv.width = cv.height = S;
   const x = cv.getContext("2d"), c = S / 2, g = x.createRadialGradient(c, c, 0, c, c, c);
-  const solid = "rgb(" + (col[0]|0) + "," + (col[1]|0) + "," + (col[2]|0) + ")";
+  const k = al => "rgba(" + (col[0]|0) + "," + (col[1]|0) + "," + (col[2]|0) + "," + al + ")";
+  // 亮核只占很小一点，外面一层层淡出去，才像星星；实心色块会变成乒乓球
   g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.35, solid);
-  g.addColorStop(0.85, solid);
-  g.addColorStop(1, "rgba(0,0,0,0)");
+  g.addColorStop(0.07, "rgba(255,255,255,0.96)");
+  g.addColorStop(0.13, k(0.62));
+  g.addColorStop(0.28, k(0.2));
+  g.addColorStop(0.55, k(0.05));
+  g.addColorStop(1, k(0));
   x.fillStyle = g; x.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(cv); t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; _bodyCache[key] = t; return t;
 }
@@ -188,8 +197,8 @@ function haloTexture(kind) {
   if (_haloTex[kind]) return _haloTex[kind];
   const S = 256, cv = document.createElement("canvas"); cv.width = cv.height = S;
   const x = cv.getContext("2d"), c = S / 2, g = x.createRadialGradient(c, c, 0, c, c, c);
-  g.addColorStop(0, "rgba(255,255,255,0.45)");
-  g.addColorStop(0.3, "rgba(167,196,255,0.18)");
+  g.addColorStop(0, "rgba(190,205,255,0.3)");
+  g.addColorStop(0.3, "rgba(167,190,255,0.1)");
   g.addColorStop(0.8, "rgba(125,160,255,0.03)");
   g.addColorStop(1, "rgba(0,0,0,0)");
   x.fillStyle = g; x.fillRect(0, 0, S, S);
@@ -220,7 +229,20 @@ function createRenderer(container, opts) {
   controls.staticMoving = false; controls.dynamicDampingFactor = 0.12; controls.rotateSpeed = 2; controls.noPan = true; controls.minDistance = 40; controls.maxDistance = 820; controls.enabled = !!opts.expanded;
   
   const accents = starAccents(T, scene);
-  const raycaster = new T.Raycaster();
+
+  // 远景星尘：只是背景，不能点
+  renderer.domElement.style.background = "radial-gradient(70% 45% at 22% 26%,rgba(78,66,150,.26),transparent),radial-gradient(70% 45% at 84% 66%,rgba(44,82,146,.24),transparent),radial-gradient(60% 40% at 45% 92%,rgba(104,64,120,.18),transparent),#05060f";
+  const dustGeo = new T.BufferGeometry(), dustPos = [], dustCol = [];
+  for (let i = 0; i < 1100; i++) {
+    const u = hash("dust" + i, 11) * 2 - 1, th = hash("dust" + i, 12) * 6.2832, rr = 1100 + hash("dust" + i, 13) * 900, q = Math.sqrt(1 - u * u);
+    dustPos.push(rr * q * Math.cos(th), rr * u, rr * q * Math.sin(th));
+    const l = 0.12 + 0.6 * Math.pow(hash("dust" + i, 14), 2.4), warm = hash("dust" + i, 15) > 0.82;
+    dustCol.push(l, l * (warm ? 0.9 : 0.96), l * (warm ? 0.78 : 1.08));
+  }
+  dustGeo.setAttribute("position", new T.Float32BufferAttribute(dustPos, 3));
+  dustGeo.setAttribute("color", new T.Float32BufferAttribute(dustCol, 3));
+  const dust = new T.Points(dustGeo, new T.PointsMaterial({ size: 1.5, sizeAttenuation: false, vertexColors: true, transparent: true, blending: T.AdditiveBlending, depthWrite: false, depthTest: false }));
+  dust.renderOrder = -1; scene.add(dust);
   const mouse = new T.Vector2();
   let nodes = [], links = [], softlinks = [], sprites = [], raf = 0, alive = true, t0 = null, _tAcc = 0, _rawLast = 0;
   
@@ -237,77 +259,48 @@ function createRenderer(container, opts) {
     if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh.geometry.dispose(); softlinksLineMesh = null; }
   }
 
-  // 🌟【关键修正 3：极度纤细克制的连线材质】
-  function buildConstellationLines() {
-    if (linksLineMesh) { scene.remove(linksLineMesh); linksLineMesh = null; }
-    if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh = null; }
-
-    // 1. 强连线：淡幽蓝，极度半透明（0.22），丝线质感
-    if (links && links.length > 0) {
-      const positions = [];
-      links.forEach(([aId, bId]) => {
-        const sA = spriteMap.get(aId);
-        const sB = spriteMap.get(bId);
-        if (sA && sB) {
-          positions.push(sA.body.position.x, sA.body.position.y, sA.body.position.z);
-          positions.push(sB.body.position.x, sB.body.position.y, sB.body.position.z);
-        }
-      });
-      if (positions.length > 0) {
-        const geom = new T.BufferGeometry();
-        geom.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-        const mat = new T.LineBasicMaterial({
-          color: 0x9fb4e8,
-          transparent: true,
-          opacity: 0.22,
-          blending: T.AdditiveBlending,
-          depthWrite: false
-        });
-        linksLineMesh = new T.LineSegments(geom, mat);
-        linksLineMesh.renderOrder = 0;
-        scene.add(linksLineMesh);
-      }
-    }
-
-    // 2. 弱连线：几乎融于深空的淡紫，只有高亮时才显现
-    if (softlinks && softlinks.length > 0) {
-      const sPositions = [];
-      softlinks.forEach(([aId, bId]) => {
-        const sA = spriteMap.get(aId);
-        const sB = spriteMap.get(bId);
-        if (sA && sB) {
-          sPositions.push(sA.body.position.x, sA.body.position.y, sA.body.position.z);
-          sPositions.push(sB.body.position.x, sB.body.position.y, sB.body.position.z);
-        }
-      });
-      if (sPositions.length > 0) {
-        const geom = new T.BufferGeometry();
-        geom.setAttribute('position', new T.Float32BufferAttribute(sPositions, 3));
-        const mat = new T.LineBasicMaterial({
-          color: 0x6d599c,
-          transparent: true,
-          opacity: 0.08,
-          blending: T.AdditiveBlending,
-          depthWrite: false
-        });
-        softlinksLineMesh = new T.LineSegments(geom, mat);
-        softlinksLineMesh.renderOrder = 0;
-        scene.add(softlinksLineMesh);
-      }
-    }
+  // 连线：每根线单独控制亮度。平时很淡，点中一颗星时只亮它自己那几根
+  function makeLines(pairs, hex) {
+    const list = (pairs || []).filter(([a, b]) => spriteMap.has(a) && spriteMap.has(b)).map(([a, b]) => [spriteMap.get(a), spriteMap.get(b)]);
+    if (!list.length) return null;
+    const geom = new T.BufferGeometry();
+    geom.setAttribute("position", new T.Float32BufferAttribute(new Float32Array(list.length * 6), 3));
+    geom.setAttribute("color", new T.Float32BufferAttribute(new Float32Array(list.length * 6), 3));
+    const mesh = new T.LineSegments(geom, new T.LineBasicMaterial({ vertexColors: true, transparent: true, blending: T.AdditiveBlending, depthWrite: false, depthTest: false }));
+    mesh.renderOrder = 0; mesh.frustumCulled = false;
+    mesh.userData = { list, tint: new T.Color(hex) };
+    scene.add(mesh); return mesh;
   }
-  
+  function updateLines(mesh, idle, lit) {
+    if (!mesh) return;
+    const { list, tint } = mesh.userData, p = mesh.geometry.attributes.position, c = mesh.geometry.attributes.color;
+    list.forEach(([a, b], i) => {
+      const on = activeFocusId && (a.n.id === activeFocusId || b.n.id === activeFocusId);
+      const base = activeFocusId ? (on ? lit : idle * 0.35) : idle;
+      [a, b].forEach((s, j) => {
+        const v = base * (on ? 1 : s.depth);
+        p.setXYZ(i * 2 + j, s.body.position.x, s.body.position.y, s.body.position.z);
+        c.setXYZ(i * 2 + j, tint.r * v, tint.g * v, tint.b * v);
+      });
+    });
+    p.needsUpdate = true; c.needsUpdate = true;
+  }
+  function buildConstellationLines() {
+    linksLineMesh = makeLines(links, 0x9fb4e8);
+    softlinksLineMesh = makeLines(softlinks, 0x8d7cc4);
+  }
+
   function build() {
     clear();
     nodes.forEach(n => {
       const col = nodeColor(n), r = nodeRadius(n);
       const isCore = n.kind === "core";
       
-      const bMat = new T.SpriteMaterial({ map: bodyTexture(col), transparent: true, depthWrite: false, depthTest: false });
+      const bMat = new T.SpriteMaterial({ map: bodyTexture(col), transparent: true, depthWrite: false, depthTest: false, blending: T.AdditiveBlending });
       const body = new T.Sprite(bMat); 
       body.position.set(n.x, n.y, n.z);
       // 🌟 精致缩放，绝不撑大
-      const bScale = r * (isCore ? 1.8 : 1.15); 
+      const bScale = r * (isCore ? 7.5 : 7); // 贴图大半是柔光，亮核只有这个的一成多
       body.scale.set(bScale, bScale, 1); 
       body.renderOrder = 2; 
       body.userData = n;
@@ -318,7 +311,8 @@ function createRenderer(container, opts) {
         transparent: true, 
         depthWrite: false, 
         depthTest: false, 
-        opacity: 0.35 
+        opacity: 0.35,
+        blending: T.AdditiveBlending
       });
       const glow = new T.Sprite(gMat); 
       glow.position.set(n.x, n.y, n.z); 
@@ -328,7 +322,7 @@ function createRenderer(container, opts) {
       scene.add(glow); 
       scene.add(body);
 
-      const sObj = { n, body, glow, r, bScale, base: new T.Vector3(n.x, n.y, n.z), ph: hash(n.id, 9) * 6.28 };
+      const sObj = { mul: 1, gMul: 2.2, depth: 1, n, body, glow, r, bScale, base: new T.Vector3(n.x, n.y, n.z), ph: hash(n.id, 9) * 6.28 };
       sprites.push(sObj);
       spriteMap.set(n.id, sObj);
     });
@@ -346,11 +340,8 @@ function createRenderer(container, opts) {
         const baseAlpha = isCore ? 0.95 : Math.min(1.0, Math.max(0.25, (s.n.decay_score || 1.0) / 2.0));
         s.body.material.opacity = baseAlpha;
         s.glow.material.opacity = 0.35 * baseAlpha;
-        s.body.scale.setScalar(s.bScale);
-        s.glow.scale.setScalar(s.bScale * 2.2);
+        s.mul = 1; s.gMul = 2.2;
       });
-      if (linksLineMesh) linksLineMesh.material.opacity = 0.22;
-      if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.08;
       return;
     }
 
@@ -370,22 +361,18 @@ function createRenderer(container, opts) {
       if (isSelected) {
         s.body.material.opacity = 1.0;
         s.glow.material.opacity = 0.9;
-        s.body.scale.setScalar(s.bScale * 1.5);
-        s.glow.scale.setScalar(s.bScale * 3.5);
+        s.mul = 1.5; s.gMul = 3.5;
       } else if (isNeighbor) {
         s.body.material.opacity = 0.9;
         s.glow.material.opacity = 0.6;
-        s.body.scale.setScalar(s.bScale * 1.25);
-        s.glow.scale.setScalar(s.bScale * 2.6);
+        s.mul = 1.25; s.gMul = 2.6;
       } else {
-        s.body.material.opacity = 0.08; // 无关星体退入暗调背景
-        s.glow.material.opacity = 0.02;
-        s.body.scale.setScalar(s.bScale * 0.8);
+        s.body.material.opacity = 0.22; // 无关星体退入暗调背景
+        s.glow.material.opacity = 0.03;
+        s.mul = 0.85; s.gMul = 2.2;
       }
     });
 
-    if (linksLineMesh) linksLineMesh.material.opacity = 0.75;
-    if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.45;
   }
 
   function animate(ts) {
@@ -406,26 +393,24 @@ function createRenderer(container, opts) {
       }
       s.glow.position.copy(s.body.position);
 
+      // 大小封顶：不管离镜头多近，柔光最多 maxPx 像素（亮核是它的一成多），怎么放大都不会变成大球
+      const dist = Math.max(1, camera.position.distanceTo(s.body.position));
+      const pxPerUnit = H / (2 * Math.tan(camera.fov * Math.PI / 360) * dist);
+      const maxPx = isCore ? 78 : 30 + s.r * 9, minPx = 11;
+      const px = Math.max(minPx, Math.min(maxPx, s.bScale * pxPerUnit)) * s.mul;
+      s.depth = Math.max(0.25, Math.min(1, 1.35 - dist / 620));
+      s.body.scale.setScalar(px / pxPerUnit);
+      s.glow.scale.setScalar(px / pxPerUnit * s.gMul / s.mul);
+
       if (!activeFocusId) {
         const baseAlpha = isCore ? 0.95 : Math.min(1.0, Math.max(0.25, (s.n.decay_score || 1.0) / 2.0));
         s.glow.material.opacity = (0.35 + 0.15 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
-        s.body.material.opacity = baseAlpha;
+        s.body.material.opacity = baseAlpha * (0.45 + 0.55 * s.depth);
       }
     });
 
-    if (linksLineMesh && linksLineMesh.geometry) {
-      const posAttr = linksLineMesh.geometry.attributes.position;
-      let ptr = 0;
-      links.forEach(([aId, bId]) => {
-        const sA = spriteMap.get(aId);
-        const sB = spriteMap.get(bId);
-        if (sA && sB) {
-          posAttr.setXYZ(ptr++, sA.body.position.x, sA.body.position.y, sA.body.position.z);
-          posAttr.setXYZ(ptr++, sB.body.position.x, sB.body.position.y, sB.body.position.z);
-        }
-      });
-      posAttr.needsUpdate = true;
-    }
+    updateLines(linksLineMesh, 0.36, 0.9);
+    updateLines(softlinksLineMesh, 0.05, 0.5);
 
     accents.update(t, opts.expanded, camera, W, H, false);
     controls.update();
@@ -443,14 +428,15 @@ function createRenderer(container, opts) {
     const rect = renderer.domElement.getBoundingClientRect();
     mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(mouse, camera);
-    const hits = raycaster.intersectObjects(sprites.map(s => s.body), true);
-    if (!hits.length) {
-      highlightConstellation(null);
-      return;
-    }
-    let object = hits[0].object;
-    while (object && !object.userData?.id) object = object.parent;
+    let object = null, best = 30; // 手指 30 像素内最近的那颗
+    const v = new T.Vector3();
+    sprites.forEach(s => {
+      v.copy(s.body.position).project(camera);
+      if (v.z > 1) return;
+      const d = Math.hypot((v.x - mouse.x) * rect.width / 2, (v.y - mouse.y) * rect.height / 2);
+      if (d < best) { best = d; object = s.body; }
+    });
+    if (!object) { highlightConstellation(null); return; }
     if (object?.userData?.id && object.userData.kind !== "core") {
       const node = object.userData;
       highlightConstellation(node.id);
@@ -915,7 +901,7 @@ export const MemoryEngine = {
         title: b.title,
         date: (b.created || '').split(' ')[0],
         content: b.content,
-        kind: b.pinned ? 'core' : 'event',
+        kind: b.pinned ? 'pin' : 'event', // 修：原来是 core，会全部叠在正中心而且点不开
         importance: b.importance || 5,
         valence: b.valence,
         arousal: b.arousal,

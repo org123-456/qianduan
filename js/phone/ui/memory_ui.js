@@ -80,7 +80,6 @@ export const MemoryUI = {
         this.updateVaultList();
     },
 
-    // 🌟【升级】控制台增加 Ombre 重要度审计视图入口
     openSkyConsole() {
         const modal = document.getElementById('sky-console-modal');
         if (modal) {
@@ -93,7 +92,7 @@ export const MemoryUI = {
                     <button type="button" onclick="window.MemoryEngine?.triggerDream?.();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:linear-gradient(135deg,#4c1d95,#6d28d9);color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;box-shadow:0 2px 8px rgba(109,40,217,0.3);">
                         🌙 触发深夜做梦自省 (Dream)
                     </button>
-                    <button type="button" onclick="window.PhoneUI.showImportanceAudit();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#f8fafc;color:#475569;border:1px solid #cbd5e1;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+                    <button type="button" onclick="window.MemoryUI.showImportanceAudit();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#f8fafc;color:#475569;border:1px solid #cbd5e1;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
                         ⭐ 查看核心记忆审计 (Ombre)
                     </button>
                     <button type="button" onclick="window.PhoneUI.exportMemoryVault();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#6366f1;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
@@ -113,10 +112,9 @@ export const MemoryUI = {
         if (modal) { modal.style.zIndex = '10000'; modal.classList.add('show'); }
     },
 
-    // 🌟【新增】重要度阶梯审计弹窗
     showImportanceAudit() {
         if (!window.MemoryEngine?.surfaceByImportance) return;
-        const list = window.MemoryEngine.surfaceByImportance(6, 15);
+        const list = window.MemoryEngine.surfaceByImportance(5, 15);
         if (!list.length) {
             window.PhoneAPI?.showToast?.("暂无核心重要记忆");
             return;
@@ -126,9 +124,10 @@ export const MemoryUI = {
             <div style="padding:10px 12px;background:rgba(255,255,255,0.05);border-left:3px solid #818cf8;border-radius:6px;margin-bottom:8px;">
                 <div style="display:flex;justify-content:space-between;font-size:12px;color:#c4b5fd;margin-bottom:4px;">
                     <b>${this.escapeHtml(b.title)}</b>
-                    <span>★ ${b.importance || 5}/10</span>
+                    <span>★ 重要度 ${b.importance || 5}/10</span>
                 </div>
                 <div style="font-size:12px;color:#e2e8f0;line-height:1.5;">${this.escapeHtml(b.content)}</div>
+                ${b.why_remembered ? `<div style="font-size:11px;color:#a5b4fc;margin-top:4px;">💭 ${this.escapeHtml(b.why_remembered)}</div>` : ''}
             </div>
         `).join('');
 
@@ -624,7 +623,6 @@ export const MemoryUI = {
                     const tags = item?.tags || '日常';
                     const why = item?.why_remembered ? `<div style="margin-top:6px;font-size:11px;color:#818cf8;background:#f5f3ff;padding:4px 8px;border-radius:6px;">💭 心境: ${this.escapeHtml(item.why_remembered)}</div>` : '';
                     
-                    // 🌟 沉淀已结案状态标记
                     const resolvedBadge = item?.resolved ? `<span style="background:#f1f5f9;color:#94a3b8;padding:1px 5px;border-radius:4px;font-size:10px;margin-left:4px;">🍃 已安然沉淀</span>` : '';
                     const decayScore = item?.decay_score ? `<span style="font-size:10px;color:#cbd5e1;margin-left:6px;">(活跃度: ${item.decay_score})</span>` : '';
 
@@ -735,12 +733,19 @@ export const MemoryUI = {
         if (window.PhoneAPI && window.PhoneAPI.EchoVault) {
             const data = window.PhoneAPI.EchoVault.getData();
             if (data[type] && data[type][key]) {
-                data[type][key].content = content;
+                const item = data[type][key];
+                item.content = content;
+                item.last_active = new Date().toISOString().replace('T', ' ').slice(0, 19);
+                
+                if (window.MemoryEngine?.touch) {
+                    window.MemoryEngine.touch(key, false);
+                }
+
                 window.PhoneAPI.EchoVault.saveData(data);
-                window.PhoneAPI.showToast("✅ 修改已保存");
+                window.PhoneAPI.showToast("✅ 修改已保存并重新激活");
                 this.closeEvEdit();
                 this.updateVaultList(); 
-                if(window.MemoryEngine && window.MemoryEngine.initSky) window.MemoryEngine.initSky();
+                if(window.MemoryEngine?.initSky) window.MemoryEngine.initSky();
             }
         }
     },
@@ -751,7 +756,7 @@ export const MemoryUI = {
             window.PhoneAPI.EchoVault.deleteItem(type, key);
             window.PhoneAPI.showToast("🗑️ 记忆已删除");
             this.updateVaultList(); 
-            if(window.MemoryEngine && window.MemoryEngine.initSky) window.MemoryEngine.initSky();
+            if(window.MemoryEngine?.initSky) window.MemoryEngine.initSky();
         }
     },
 
@@ -761,6 +766,7 @@ export const MemoryUI = {
     }
 };
 
+// 🌟 全局映射统一补齐
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);
@@ -770,6 +776,7 @@ if (typeof window !== 'undefined') {
     window.importMemoryVault = (e) => MemoryUI.importMemoryVault(e);
     window.closeSkyConsole = () => MemoryUI.closeSkyConsole();
     window.openSkyConsole = () => MemoryUI.openSkyConsole();
+    window.showImportanceAudit = () => MemoryUI.showImportanceAudit();
     window.focusGalaxy = (mode) => MemoryUI.focusGalaxy(mode);
     window.changeSkyShape = () => {};
     window.resetSkyView = () => MemoryUI.resetSkyView();

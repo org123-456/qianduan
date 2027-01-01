@@ -255,7 +255,6 @@ export const ChatEngine = {
         this._safeSaveData();
     },
 
-    // 🌟【核心安全对齐】调用 Ombre Breath 引擎（含自我认知 I、核心准则 Pinned、共鸣碎片 Recalled，带异常降级兜底）
     async _buildOmbreMemoryContext(lastUserMessage = '') {
         if (!window.MemoryEngine?.breath) return '';
 
@@ -300,7 +299,7 @@ export const ChatEngine = {
                    `（提示：上述是你真实的经历、心理痕迹与自我认知。标记为[已沉淀往事]的表示心中已经翻篇释怀。请将其作为真实感受自然融入，切勿像背书一样向对方复述“我记着…”）。\n\n`;
         } catch (err) {
             console.warn('[Ombre Memory Breath Error]', err);
-            return ''; // 优雅降级，网络或检索波动绝不影响聊天
+            return '';
         }
     },
 
@@ -484,8 +483,10 @@ export const ChatEngine = {
         return this.extractMemory('wechat');
     },
 
+    // 🌟【修复 4】：洗地进度按 roleId 拆分键名，防止多角色混淆
     async washMemory(appId = 'wechat') {
-        const roleId = Config?.currentContactId;
+        const roleId = Config?.currentContactId || 'default';
+        const summaryKey = `memory_last_summary_index_${roleId}`;
         const target = Config?.phoneData?.[roleId]?.[appId];
         if (!target || !Array.isArray(target.items)) {
             PhoneAPI?.showToast?.('当前暂无需要洗地的消息');
@@ -493,7 +494,7 @@ export const ChatEngine = {
         }
 
         const keepCount = 120;
-        const lastIdx = parseInt(localStorage.getItem('memory_last_summary_index') || '0', 10);
+        const lastIdx = parseInt(localStorage.getItem(summaryKey) ?? localStorage.getItem('memory_last_summary_index') ?? '0', 10);
         
         if (target.items.length <= keepCount) {
             PhoneAPI?.showToast?.(`🌱 消息总共才 ${target.items.length} 条，无需洗地哦`);
@@ -505,7 +506,7 @@ export const ChatEngine = {
         if (!confirmed) return;
 
         target.items.splice(0, deletableCount);
-        localStorage.setItem('memory_last_summary_index', Math.max(0, lastIdx - deletableCount).toString());
+        localStorage.setItem(summaryKey, Math.max(0, lastIdx - deletableCount).toString());
         await this._safeSaveData();
 
         PhoneUI.renderAppContent?.('wechat');

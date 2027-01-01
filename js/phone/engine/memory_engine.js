@@ -221,18 +221,25 @@ function createRenderer(container, opts) {
     const _raw = (ts - t0) / 1e3; const frameDt = Math.min(0.05, Math.max(0, _raw - _rawLast)); _tAcc += frameDt; _rawLast = _raw; const t = _tAcc;
 
     sprites.forEach(s => {
-      if (s.n.kind === "core") {
+      const isCore = s.n.kind === "core";
+      if (isCore) {
         s.body.position.set(0, 0, 0);
       } else {
+        // Ombre 衰减与激活物理律：衰减分越高的星，呼吸与漂浮越平稳有力
+        const decayScore = s.n.decay_score || 1.0;
         const actBonus = Math.min(2.5, (s.n.activation_count || 0) * 0.15);
-        const driftX = Math.sin(t * 0.3 + s.ph) * (4 + actBonus);
-        const driftY = Math.cos(t * 0.25 + s.ph) * (4 + actBonus);
+        const driftX = Math.sin(t * 0.3 + s.ph) * (3 + actBonus);
+        const driftY = Math.cos(t * 0.25 + s.ph) * (3 + actBonus);
         s.body.position.set(s.base.x + driftX, s.base.y + driftY, s.base.z);
       }
       s.glow.position.copy(s.body.position);
       const gs = s.r * 2.5;
       s.glow.scale.set(gs, gs, 1);
-      s.glow.material.opacity = 0.55 + 0.25 * Math.sin(t * 1.5 + s.ph);
+
+      // 衰减影响视觉亮度：低于阈值的记忆在星海中自然变暗、淡出
+      const baseAlpha = isCore ? 0.9 : Math.min(1.0, Math.max(0.2, (s.n.decay_score || 1.0) / 2.0));
+      s.glow.material.opacity = (0.55 + 0.25 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
+      s.body.material.opacity = baseAlpha;
     });
 
     accents.update(t, opts.expanded, camera, W, H, false);
@@ -264,7 +271,8 @@ function createRenderer(container, opts) {
         const title = node.title || "记忆片段";
         const reason = node.why_remembered ? `\n【留存心境】：${node.why_remembered}` : '';
         const acts = node.activation_count ? `\n【唤醒频次】：${node.activation_count} 次` : '';
-        window.alert(`${title}\n\n${node.content || "暂无内容"}${reason}${acts}`);
+        const score = node.decay_score ? `\n【活跃度分】：${node.decay_score}` : '';
+        window.alert(`${title}\n\n${node.content || "暂无内容"}${reason}${acts}${score}`);
       }
     }
   }
@@ -347,10 +355,7 @@ class VectorEngine {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${apiKey}`
         },
-        body: JSON.stringify({
-          model: model,
-          input: cleanText
-        })
+        body: JSON.stringify({ model, input: cleanText })
       });
 
       if (!resp.ok) return null;
@@ -373,14 +378,91 @@ class VectorEngine {
 const embeddingEngine = new VectorEngine();
 
 /* ============================================================
- * 3. Ombre Brain 记忆中枢与多维打分算法 (移植于 bucket_manager.py)
+ * 3. Ombre 衰减引擎 (移植自 decay_engine.py & importance.py)
+ * ============================================================ */
+const DecayEngine = {
+  decayLambda: 0.05,
+  threshold: 0.3,
+
+  // 新鲜度加成：1.0 + e^(-hours/36)
+  calcTimeWeight(daysSince) {
+    const hours = daysSince * 24.0;
+    return 1.0 + Math.exp(-hours / 36.0);
+  },
+
+  // 核心艾宾浩斯+双轴情绪衰减公式
+  calculateScore(bucket) {
+    if (bucket.pinned || bucket.type === 'permanent') return 999.0;
+    if (bucket.type === 'feel' || bucket.type === 'plan') return 50.0;
+
+    const importance = Math.max(1, Math.min(10, bucket.importance || 5));
+    const actCount = Math.max(1.0, bucket.activation_count || 1);
+
+    let daysSince = 1.0;
+    try {
+      const last = new Date(bucket.last_active || bucket.created || Date.now());
+      daysSince = Math.max(0.0, (Date.now() - last.getTime()) / (86400 * 1000));
+    } catch(e) {}
+
+    const arousal = Math.max(0.0, Math.min(1.0, bucket.arousal || 0.45));
+    const emotionWeight = 1.0 + arousal * 0.8;
+    const timeWeight = this.calcTimeWeight(daysSince);
+
+    // 短期(≤3天)时间主导(70%)，长期(>3天)情绪主导(70%)
+    let combinedWeight = 1.0;
+    if (daysSince <= 3.0) {
+      combinedWeight = timeWeight * 0.7 + emotionWeight * 0.3;
+    } else {
+      combinedWeight = emotionWeight * 0.7 + timeWeight * 0.3;
+    }
+
+    const baseScore = importance * Math.pow(actCount, 0.3) * Math.exp(-this.decayLambda * daysSince) * combinedWeight;
+    
+    // 结案/已处理加速淡化
+    const resolvedFactor = bucket.resolved ? 0.05 : 1.0;
+    const urgencyBoost = (arousal > 0.7 && !bucket.resolved) ? 1.5 : 1.0;
+
+    return Number((baseScore * resolvedFactor * urgencyBoost).toFixed(4));
+  },
+
+  // 运行一轮全库衰减周期（自动结案与淡出）
+  runDecayCycle(vault) {
+    if (!vault?.daily) return;
+    let autoResolved = 0;
+
+    for (const key of Object.keys(vault.daily)) {
+      const item = vault.daily[key];
+      if (!item || item.pinned) continue;
+
+      let daysSince = 1.0;
+      try {
+        const last = new Date(item.last_active || item.created || key);
+        daysSince = Math.max(0.0, (Date.now() - last.getTime()) / (86400 * 1000));
+      } catch(e) {}
+
+      // 超过30天未激活且重要度≤4的琐事自动结案淡化
+      if (!item.resolved && (item.importance || 5) <= 4 && daysSince > 30) {
+        item.resolved = true;
+        autoResolved++;
+      }
+
+      item.decay_score = this.calculateScore(item);
+    }
+
+    if (autoResolved > 0) {
+      console.log(`[Ombre Decay] 本轮自动沉淀了 ${autoResolved} 条过往琐事`);
+    }
+  }
+};
+
+/* ============================================================
+ * 4. Ombre Brain 记忆中枢与多维检索管理器
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
   skyConfig: null,
   _isSummarizing: false,
 
-  // 🌟【新增】星海控制台直接设置与调试向量 (Embedding Settings Modal)
   openEmbeddingSettings() {
     const { apiKey, baseUrl, model } = embeddingEngine.getEndpointConfig();
     const isCustomKey = !!localStorage.getItem('embed_api_key');
@@ -428,17 +510,14 @@ export const MemoryEngine = {
     wrap.innerHTML = html;
     document.body.appendChild(wrap);
 
-    // 预设点击
     wrap.querySelectorAll('.em-preset-tag').forEach(tag => {
       tag.onclick = () => {
         document.getElementById('em-model-input').value = tag.getAttribute('data-val');
       };
     });
 
-    // 取消
     document.getElementById('em-close-btn').onclick = () => wrap.remove();
 
-    // 测试连通
     document.getElementById('em-test-btn').onclick = async () => {
       const btn = document.getElementById('em-test-btn');
       btn.innerText = '测试中...';
@@ -473,7 +552,6 @@ export const MemoryEngine = {
       btn.innerText = '⚡ 测试连通';
     };
 
-    // 保存
     document.getElementById('em-save-btn').onclick = () => {
       const m = document.getElementById('em-model-input').value.trim();
       const u = document.getElementById('em-url-input').value.trim();
@@ -518,7 +596,7 @@ export const MemoryEngine = {
     const content = typeof raw === 'string' ? raw : (raw.content || raw.text || raw.summary || '');
     const tags = Array.isArray(raw.tags) ? raw.tags : (typeof raw.tags === 'string' ? raw.tags.split(/[,，\s]+/).filter(Boolean) : []);
     
-    return {
+    const bucket = {
       id: raw.id || id,
       title: raw.title || tags[0] || (type === 'permanent' ? '核心准则' : '心底印记'),
       content: content,
@@ -530,11 +608,15 @@ export const MemoryEngine = {
       type: raw.type || type,
       pinned: raw.pinned !== undefined ? !!raw.pinned : (type === 'permanent'),
       anchor: !!raw.anchor,
+      resolved: !!raw.resolved,
       why_remembered: raw.why_remembered || raw.reason || '',
       created: raw.created || raw.date || nowIso,
       last_active: raw.last_active || raw.created || raw.date || nowIso,
       activation_count: typeof raw.activation_count === 'number' ? raw.activation_count : 0
     };
+
+    bucket.decay_score = DecayEngine.calculateScore(bucket);
+    return bucket;
   },
 
   getAllBuckets() {
@@ -596,6 +678,8 @@ export const MemoryEngine = {
         last_active: timeKey,
         activation_count: typeof item.activation_count === 'number' ? item.activation_count : 1
       };
+
+      bucket.decay_score = DecayEngine.calculateScore(bucket);
 
       if (bucket.pinned) {
         vault.permanent[bucket.id] = bucket;
@@ -699,6 +783,7 @@ export const MemoryEngine = {
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
     target.last_active = nowIso;
     target.activation_count = (target.activation_count || 0) + 1;
+    target.decay_score = DecayEngine.calculateScore(target);
 
     if (ripple && target.created) {
       try {
@@ -711,12 +796,45 @@ export const MemoryEngine = {
             const diffHours = Math.abs(targetTime - new Date(other.created).getTime()) / (1000 * 3600);
             if (diffHours <= 48) {
               other.activation_count = Number(((other.activation_count || 0) + 0.3).toFixed(2));
+              other.decay_score = DecayEngine.calculateScore(other);
             }
           }
         }
       } catch(e) {}
     }
     window.PhoneAPI.EchoVault.saveData(vault);
+  },
+
+  // 🌟【新增】Ombre 重要度阶梯审计（移植自 importance.py）
+  surfaceByImportance(minImp = 5, limit = 20) {
+    const all = this.getAllBuckets();
+    const filtered = all.filter(b => (b.importance || 5) >= minImp && !b.anchor);
+
+    // 阶梯保底算法：从 10 分到 minImp 降序，每层先至少保一条，防止高分完全霸榜
+    const byImp = {};
+    filtered.forEach(b => {
+      const imp = b.importance || 5;
+      (byImp[imp] = byImp[imp] || []).push(b);
+    });
+
+    const selected = [];
+    const selectedIds = new Set();
+
+    const addB = (b) => {
+      if (!selectedIds.has(b.id) && selected.length < limit) {
+        selected.push(b);
+        selectedIds.add(b.id);
+      }
+    };
+
+    for (let imp = 10; imp >= minImp; imp--) {
+      if (byImp[imp]?.length) addB(byImp[imp][0]);
+    }
+
+    filtered.sort((a, b) => (b.decay_score || 0) - (a.decay_score || 0));
+    filtered.forEach(addB);
+
+    return selected;
   },
 
   async triggerDream() {
@@ -727,6 +845,7 @@ export const MemoryEngine = {
       return;
     }
 
+    // 挑选近期活跃与重要度高的记忆候选
     const activeBuckets = allBuckets.slice(-6);
     const context = activeBuckets.map(b => `· [${b.title}] ${b.content} (留存心境: ${b.why_remembered || '无'})`).join('\n');
 
@@ -769,6 +888,10 @@ export const MemoryEngine = {
         last_active: timeKey,
         activation_count: 1
       };
+
+      // 做梦后触发一轮衰减周期
+      DecayEngine.runDecayCycle(vault);
+
       window.PhoneAPI.EchoVault.saveData(vault);
       this.initSky();
 
@@ -784,7 +907,7 @@ export const MemoryEngine = {
     const buckets = this.getAllBuckets();
     const nodes = [];
     
-    nodes.push({ id: 'core_center', title: '核心回忆', date: '永久', content: '最初的起点...', kind: 'core', importance: 5 });
+    nodes.push({ id: 'core_center', title: '核心回忆', date: '永久', content: '最初的起点...', kind: 'core', importance: 5, decay_score: 999 });
 
     buckets.forEach(b => {
       nodes.push({
@@ -797,7 +920,8 @@ export const MemoryEngine = {
         valence: b.valence,
         arousal: b.arousal,
         why_remembered: b.why_remembered,
-        activation_count: b.activation_count || 0
+        activation_count: b.activation_count || 0,
+        decay_score: b.decay_score || 1.0
       });
     });
 
@@ -807,6 +931,14 @@ export const MemoryEngine = {
   async initSky() {
     const container = document.getElementById('starry-sea-bg');
     if (!container) return;
+
+    // 每次打开星海，静默进行一轮遗忘衰减自愈与计算
+    if (window.PhoneAPI?.EchoVault) {
+      const v = window.PhoneAPI.EchoVault.getData();
+      DecayEngine.runDecayCycle(v);
+      window.PhoneAPI.EchoVault.saveData(v);
+    }
+
     const skyData = this._buildSkyData();
     if (this.skyInstance) {
       this.skyInstance.destroy();
@@ -816,7 +948,6 @@ export const MemoryEngine = {
     this.skyConfig = { data: skyData, expanded: true, shape: savedShape };
     this.skyInstance = createRenderer(container, this.skyConfig);
 
-    // 🌟 控制台 FAB 按钮事件绑定
     const fab = document.querySelector('.sky-fab');
     if (fab) {
       fab.style.pointerEvents = 'auto';
@@ -827,7 +958,6 @@ export const MemoryEngine = {
         if (window.PhoneUI && typeof window.PhoneUI.openSkyConsole === 'function') {
           window.PhoneUI.openSkyConsole();
         } else {
-          // 兜底打开向量配置面板
           MemoryEngine.openEmbeddingSettings();
         }
       };
@@ -957,6 +1087,7 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
       localStorage.setItem('memory_last_summary_index', cleanItems.length.toString());
 
       if (added > 0) {
+        DecayEngine.runDecayCycle(data);
         window.PhoneAPI.EchoVault.saveData(data);
         window.PhoneAPI?.showToast?.(`✨ 他在心底记下了 ${added} 件关于你的事...`);
         this.initSky();
@@ -1031,6 +1162,7 @@ ADD###(以“我”为第一人称的真挚记忆正文)###关键词1,关键词2
       });
 
       if (newCount > 0) {
+        DecayEngine.runDecayCycle(vault);
         window.PhoneAPI.EchoVault.saveData(vault);
         this.initSky();
         window.PhoneAPI?.showToast?.(`✨ 成功从不死途那里同步了 ${newCount} 条全新回忆！`);

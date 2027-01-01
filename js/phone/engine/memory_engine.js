@@ -225,7 +225,6 @@ function createRenderer(container, opts) {
       if (isCore) {
         s.body.position.set(0, 0, 0);
       } else {
-        // Ombre 衰减与激活物理律：衰减分越高的星，呼吸与漂浮越平稳有力
         const decayScore = s.n.decay_score || 1.0;
         const actBonus = Math.min(2.5, (s.n.activation_count || 0) * 0.15);
         const driftX = Math.sin(t * 0.3 + s.ph) * (3 + actBonus);
@@ -236,7 +235,6 @@ function createRenderer(container, opts) {
       const gs = s.r * 2.5;
       s.glow.scale.set(gs, gs, 1);
 
-      // 衰减影响视觉亮度：低于阈值的记忆在星海中自然变暗、淡出
       const baseAlpha = isCore ? 0.9 : Math.min(1.0, Math.max(0.2, (s.n.decay_score || 1.0) / 2.0));
       s.glow.material.opacity = (0.55 + 0.25 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
       s.body.material.opacity = baseAlpha;
@@ -384,13 +382,11 @@ const DecayEngine = {
   decayLambda: 0.05,
   threshold: 0.3,
 
-  // 新鲜度加成：1.0 + e^(-hours/36)
   calcTimeWeight(daysSince) {
     const hours = daysSince * 24.0;
     return 1.0 + Math.exp(-hours / 36.0);
   },
 
-  // 核心艾宾浩斯+双轴情绪衰减公式
   calculateScore(bucket) {
     if (bucket.pinned || bucket.type === 'permanent') return 999.0;
     if (bucket.type === 'feel' || bucket.type === 'plan') return 50.0;
@@ -408,7 +404,6 @@ const DecayEngine = {
     const emotionWeight = 1.0 + arousal * 0.8;
     const timeWeight = this.calcTimeWeight(daysSince);
 
-    // 短期(≤3天)时间主导(70%)，长期(>3天)情绪主导(70%)
     let combinedWeight = 1.0;
     if (daysSince <= 3.0) {
       combinedWeight = timeWeight * 0.7 + emotionWeight * 0.3;
@@ -417,15 +412,12 @@ const DecayEngine = {
     }
 
     const baseScore = importance * Math.pow(actCount, 0.3) * Math.exp(-this.decayLambda * daysSince) * combinedWeight;
-    
-    // 结案/已处理加速淡化
     const resolvedFactor = bucket.resolved ? 0.05 : 1.0;
     const urgencyBoost = (arousal > 0.7 && !bucket.resolved) ? 1.5 : 1.0;
 
     return Number((baseScore * resolvedFactor * urgencyBoost).toFixed(4));
   },
 
-  // 运行一轮全库衰减周期（自动结案与淡出）
   runDecayCycle(vault) {
     if (!vault?.daily) return;
     let autoResolved = 0;
@@ -440,7 +432,6 @@ const DecayEngine = {
         daysSince = Math.max(0.0, (Date.now() - last.getTime()) / (86400 * 1000));
       } catch(e) {}
 
-      // 超过30天未激活且重要度≤4的琐事自动结案淡化
       if (!item.resolved && (item.importance || 5) <= 4 && daysSince > 30) {
         item.resolved = true;
         autoResolved++;
@@ -456,7 +447,7 @@ const DecayEngine = {
 };
 
 /* ============================================================
- * 4. Ombre Brain 记忆中枢与多维检索管理器
+ * 4. Ombre Brain 记忆中枢与自省规划引擎 (移植自 candidates & hints)
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
@@ -805,12 +796,10 @@ export const MemoryEngine = {
     window.PhoneAPI.EchoVault.saveData(vault);
   },
 
-  // 🌟【新增】Ombre 重要度阶梯审计（移植自 importance.py）
   surfaceByImportance(minImp = 5, limit = 20) {
     const all = this.getAllBuckets();
     const filtered = all.filter(b => (b.importance || 5) >= minImp && !b.anchor);
 
-    // 阶梯保底算法：从 10 分到 minImp 降序，每层先至少保一条，防止高分完全霸榜
     const byImp = {};
     filtered.forEach(b => {
       const imp = b.importance || 5;
@@ -837,6 +826,7 @@ export const MemoryEngine = {
     return selected;
   },
 
+  // 🌟【全新升级】Ombre 灵魂自省梦境引擎 (移植自 candidates & hints)
   async triggerDream() {
     window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
     const allBuckets = this.getAllBuckets();
@@ -845,10 +835,42 @@ export const MemoryEngine = {
       return;
     }
 
-    // 挑选近期活跃与重要度高的记忆候选
-    const activeBuckets = allBuckets.slice(-6);
-    const context = activeBuckets.map(b => `· [${b.title}] ${b.content} (留存心境: ${b.why_remembered || '无'})`).join('\n');
+    // 1. candidates 筛选：48 小时内的近期活跃未解决项（最多 8 条）
+    const nowMs = Date.now();
+    const recentCandidates = allBuckets.filter(b => {
+      if (b.pinned || b.anchor || b.resolved) return false;
+      const t = new Date(b.last_active || b.created || 0).getTime();
+      return (nowMs - t) <= 48 * 3600 * 1000;
+    }).slice(0, 8);
 
+    // 兜底候选集
+    const candidates = recentCandidates.length >= 2 ? recentCandidates : allBuckets.filter(b => !b.pinned).slice(-6);
+
+    // 2. hints 启发连接：计算两两向量，找出余弦相似度最高的一对（Connection Hint）
+    let connectionHint = "";
+    try {
+      let maxSim = 0.0, pair = null;
+      for (let i = 0; i < candidates.length; i++) {
+        for (let j = i + 1; j < candidates.length; j++) {
+          const vecA = await embeddingEngine.getEmbedding(candidates[i].content);
+          const vecB = await embeddingEngine.getEmbedding(candidates[j].content);
+          if (vecA && vecB) {
+            const sim = embeddingEngine.cosineSimilarity(vecA, vecB);
+            if (sim > maxSim) {
+              maxSim = sim;
+              pair = [candidates[i], candidates[j]];
+            }
+          }
+        }
+      }
+      if (pair && maxSim > 0.55) {
+        connectionHint = `\n【潜意识连接启发】：[${pair[0].title}] 与 [${pair[1].title}] 似乎有着隐秘的共鸣(相似度:${maxSim.toFixed(2)})，值得在梦里细细体会。`;
+      }
+    } catch(err) {
+      console.warn('[Dream Hints Failed]', err);
+    }
+
+    const context = candidates.map(b => `· [${b.title}] ${b.content} (心境理由: ${b.why_remembered || '无'})`).join('\n');
     const taName = localStorage.getItem('char_name') || '我';
     const myName = localStorage.getItem('my_name') || '她';
 
@@ -857,6 +879,7 @@ export const MemoryEngine = {
         role: 'system',
         content: `你是【${taName}】。这是你在深夜静下来时的【第一人称自省梦境（Dream）】。
 请审视你最近心底留下的这几段记忆碎片，思考【${myName}】留在你心里的痕迹。
+${connectionHint}
 严禁写成公文报告！用极其内敛、深情、成熟的心理独白，写下一段 100~180 字的梦境沉淀。
 直接输出文本，不要包含 Markdown 格式或附加解释。`
       },
@@ -889,7 +912,6 @@ export const MemoryEngine = {
         activation_count: 1
       };
 
-      // 做梦后触发一轮衰减周期
       DecayEngine.runDecayCycle(vault);
 
       window.PhoneAPI.EchoVault.saveData(vault);
@@ -932,7 +954,6 @@ export const MemoryEngine = {
     const container = document.getElementById('starry-sea-bg');
     if (!container) return;
 
-    // 每次打开星海，静默进行一轮遗忘衰减自愈与计算
     if (window.PhoneAPI?.EchoVault) {
       const v = window.PhoneAPI.EchoVault.getData();
       DecayEngine.runDecayCycle(v);

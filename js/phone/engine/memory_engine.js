@@ -1,46 +1,14 @@
 import * as Three from 'https://esm.sh/three@0.160.0';
 import { TrackballControls } from 'https://esm.sh/three@0.160.0/examples/jsm/controls/TrackballControls.js';
 
-class DisplayColor extends Three.Color {
-  setHex(value) { return super.setHex(value, Three.LinearSRGBColorSpace); }
-  setStyle(value) { return super.setStyle(value, Three.LinearSRGBColorSpace); }
-}
-const THREE = { ...Three, Color: DisplayColor, OrbitControls: TrackballControls };
-
 /* ============================================================
- * 1. 原版高定数学布局算法 (Galaxy / Orbit / Ring)
+ * 1. 3D 星海渲染与物理着色器
  * ============================================================ */
-function orbitFor(item, hashFn) {
-  if (item.core) return { radius: 0, phase: 0, tilt: 0, node: 0, rate: 0 };
-  const radius = 115 + 140 * Math.pow(hashFn(item.id, 171), 0.8);
-  const planar = hashFn(item.id, 172) < 0.6;
-  return {
-    radius,
-    phase: hashFn(item.id, 173) * Math.PI * 2,
-    tilt: planar ? 0.85 + hashFn(item.id, 174) * 0.3 : 0.15 + hashFn(item.id, 174) * 2.6,
-    node: planar ? 0.22 + hashFn(item.id, 175) * 0.2 : hashFn(item.id, 175) * Math.PI * 2,
-    rate: Math.pow(170 / radius, 1.5) * (0.75 + hashFn(item.id, 176) * 0.8),
-  };
-}
-
-function orbitPosition(orbit, time, out) {
-  const angle = orbit.phase + time * orbit.rate;
-  const x = Math.cos(angle) * orbit.radius;
-  const y = Math.sin(angle) * orbit.radius;
-  const cy = y * Math.cos(orbit.tilt);
-  return out.set(
-    x * Math.cos(orbit.node) - cy * Math.sin(orbit.node),
-    x * Math.sin(orbit.node) + cy * Math.cos(orbit.node),
-    y * Math.sin(orbit.tilt)
-  );
-}
-
-function ringLayout(items, hashFn) {
+function ringLayout(items, hash) {
   const placed = [];
-  const sorted = [...items].sort((a, b) => b.radius - a.radius || a.id.localeCompare(b.id));
-  for (const item of sorted) {
+  for (const item of [...items].sort((a, b) => b.radius - a.radius || a.id.localeCompare(b.id))) {
     if (item.core) { placed.push({ ...item, x: 0, y: 0, z: 0 }); continue; }
-    let state = Math.floor(hashFn(item.id, 137) * 0xffffffff) || 1;
+    let state = Math.floor(hash(item.id, 137) * 0xffffffff) || 1;
     const random = () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
     let candidate;
     for (let attempt = 0; attempt < 600; attempt++) {
@@ -54,205 +22,17 @@ function ringLayout(items, hashFn) {
   return placed;
 }
 
-function galaxyLayout(items, hashFn) {
-  const placed = [];
-  const outerRadius = 238 * Math.sqrt(1.5);
-  const requiredGap = (a, b) => (a.radius + b.radius + (a.space + b.space) / 2) / 0.82;
-  const sorted = [...items].sort((a, b) => Number(!!b.core) - Number(!!a.core) || b.radius - a.radius || a.id.localeCompare(b.id));
-  for (const item of sorted) {
-    if (item.core) {
-      placed.push({ ...item, x: 0, y: 0, z: 0, space: 1 });
-      continue;
-    }
-    let best = null, bestClearance = -Infinity;
-    for (let attempt = 0; attempt < 800; attempt++) {
-      const key = item.id + ":galaxy:" + attempt;
-      const u = hashFn(key, 1);
-      const radial = 18 + (outerRadius - 18) * Math.pow(u, 1.45);
-      const fraction = radial / outerRadius;
-      const space = 1 + 4 * fraction + 38 * fraction * fraction * Math.pow(hashFn(item.id, 91), 2);
-      const inArm = hashFn(key, 2) < 0.82;
-      const angle = inArm
-        ? (hashFn(key, 3) < 0.5 ? 0 : Math.PI) + fraction * 3.8 + (hashFn(key, 4) + hashFn(key, 5) - 1) * 0.55
-        : hashFn(key, 6) * Math.PI * 2;
-      const x = Math.cos(angle) * radial, y = Math.sin(angle) * radial;
-      const candidate = { ...item, x, y, z: 0, space };
-      let clearance = Infinity;
-      for (const other of placed) {
-        clearance = Math.min(clearance, Math.hypot(x - other.x, y - other.y) - requiredGap(candidate, other));
-      }
-      if (clearance > bestClearance) {
-        bestClearance = clearance;
-        best = candidate;
-      }
-      if (clearance >= 0) break;
-    }
-    if (!best) best = { ...item, x: 100, y: 100, z: 0, space: 1 };
-    while (placed.some((other) => Math.hypot(best.x - other.x, best.y - other.y) < requiredGap(best, other))) {
-      best.x *= 1.04;
-      best.y *= 1.04;
-    }
-    placed.push(best);
-  }
-  return placed;
-}
-
-/* ============================================================
- * 2. 原版材质着色器 (Thread / Light / LensDust / StarAccents)
- * ============================================================ */
-function threadMaterial(color, opacity, farFade = 0.18) {
-  const m = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    depthTest: true,
-    blending: THREE.NormalBlending,
-    uniforms: {
-      uColor: { value: new THREE.Color().setRGB(((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255) },
-      uOpacity: { value: opacity },
-      uFar: { value: farFade }
-    },
-    vertexShader: `varying float vDepth;void main(){vec4 p=modelViewMatrix*vec4(position,1.);vDepth=-p.z;gl_Position=projectionMatrix*p;}`,
-    fragmentShader: `precision highp float;varying float vDepth;uniform vec3 uColor;uniform float uOpacity;uniform float uFar;void main(){float depthFade=mix(1.,uFar,smoothstep(180.,850.,vDepth));gl_FragColor=vec4(uColor,uOpacity*depthFade);}`
-  });
-  Object.defineProperty(m, "opacity", {
-    get() { return this.uniforms.uOpacity.value; },
-    set(v) { this.uniforms.uOpacity.value = v; },
-    configurable: true
-  });
-  return m;
-}
-
-const lightVertexShader = `
-  varying vec2 vDisc;
-  void main() {
-    vDisc = uv * 2.0 - 1.0;
-    vec4 center = modelViewMatrix * vec4(0.0,0.0,0.0,1.0);
-    vec2 scale = vec2(length(modelMatrix[0].xyz),length(modelMatrix[1].xyz));
-    center.xy += position.xy * scale;
-    gl_Position = projectionMatrix * center;
-  }
-`;
-
-function lightMaterial(rgb, { halo = false, core = false, stroke = null } = {}) {
-  const material = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    depthTest: false,
-    blending: THREE.NormalBlending,
-    uniforms: {
-      uColor: { value: new THREE.Vector3(...rgb.map((c) => c / 255)) },
-      uOpacity: { value: 1 },
-      uStroke: { value: new THREE.Vector3(...(stroke || rgb).map((c) => c / 255)) },
-      uRadiusPx: { value: 10 },
-      uGain: { value: 1 },
-      uInner: { value: 0.55 },
-      uTime: { value: 0 },
-      uCore: { value: core ? 1 : 0 }
-    },
-    vertexShader: lightVertexShader,
-    fragmentShader: `
-      precision highp float;
-      varying vec2 vDisc;
-      uniform vec3 uColor,uStroke;
-      uniform float uOpacity,uInner,uTime,uCore,uGain,uRadiusPx;
-      void main() {
-        float r = length(vDisc);
-        float pixel = max(fwidth(r),0.0001);
-        ${halo ? `
-        float outside = max(0.0,r-uInner);
-        float width = max(0.08,1.0-uInner);
-        float x = outside/width;
-        float tight = exp(-x*x*44.0);
-        float broad = exp(-x*x*5.8);
-        float edge = 1.0-smoothstep(0.82,1.0,r);
-        float inside = smoothstep(uInner*0.45,uInner,r);
-        float alpha = (0.38*tight+0.20*broad)*edge*inside*uGain;
-        gl_FragColor=vec4(uColor,alpha*uOpacity);
-        ` : `
-        float coverage = 1.0-smoothstep(0.965-pixel*0.6,0.965+pixel*0.6,r);
-        float rimWidth = max(0.016,pixel*0.65);
-        float ring = exp(-pow((r-0.941)/rimWidth,2.0));
-        float angle = atan(vDisc.y,vDisc.x);
-        float quiet = 0.88+0.12*sin(angle*2.0+uTime*0.24);
-        float rimPx=1.15*smoothstep(0.0,12.0,uRadiusPx);
-        float strokeWidth=min(.45,rimPx/uRadiusPx);
-        float border=smoothstep(.965-strokeWidth-pixel*.3,.965-strokeWidth+pixel*.3,r);
-        vec3 color = ${stroke ? "mix(uColor,uStroke,border)" : "mix(uColor,vec3(1.0),ring*0.48*quiet)"};
-        gl_FragColor=vec4(color,coverage*uOpacity);
-        `}
-      }
-    `
-  });
-  material.rotation = 0;
-  material.sizeAttenuation = true;
-  Object.defineProperty(material, "opacity", {
-    get() { return this.uniforms.uOpacity.value; },
-    set(v) { this.uniforms.uOpacity.value = v; },
-    configurable: true
-  });
-  return material;
-}
-
-function lensDust(T) {
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute("position", new T.Float32BufferAttribute(new Float32Array(12), 3));
-  geometry.setAttribute("aSeed", new T.Float32BufferAttribute([0.13, 0.38, 0.67, 0.91], 1));
-  const material = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    depthTest: false,
-    blending: T.NormalBlending,
-    uniforms: { uTime: { value: 0 }, uDpr: { value: 1 } },
-    vertexShader: `
-      attribute float aSeed;
-      uniform float uTime,uDpr;
-      varying float vAlpha,vSeed;
-      void main(){
-        float cycle=(uTime+aSeed*32.0)/32.0;
-        float phase=fract(cycle);
-        float progress=clamp(phase/.28,0.0,1.0);
-        float lane=fract(aSeed*7.13+floor(cycle)*.381);
-        float x=mix(-1.18,1.18,progress);
-        float y=mix(-.75,.75,lane)+.12*sin(progress*3.14159);
-        gl_Position=vec4(x,y,0.0,1.0);
-        gl_PointSize=mix(18.0,42.0,aSeed)*uDpr;
-        vAlpha=smoothstep(0.0,.18,progress)*(1.0-smoothstep(.75,1.0,progress))*.12;
-        vSeed=aSeed;
-      }`,
-    fragmentShader: `
-      varying float vAlpha,vSeed;
-      void main(){
-        float r=length(gl_PointCoord-.5)*2.0;
-        float soft=(.82+.18*r*r)*(1.0-smoothstep(.84,1.0,r));
-        vec3 color=mix(vec3(.96,.90,.77),vec3(.79,.84,1.0),vSeed);
-        gl_FragColor=vec4(color,soft*vAlpha);
-      }`
-  });
-  const points = new T.Points(geometry, material);
-  points.frustumCulled = false;
-  points.renderOrder = 5;
-  return points;
-}
-
 function starAccents(T, scene) {
   const geometry = new T.PlaneGeometry(2, 2);
   const material = (uniforms, vertexShader, fragmentShader) => new T.ShaderMaterial({
-    uniforms,
-    vertexShader,
-    fragmentShader,
-    transparent: true,
-    depthWrite: false,
-    depthTest: false,
-    toneMapped: false
+    uniforms, vertexShader, fragmentShader, transparent: true, depthWrite: false, depthTest: false, toneMapped: false
   });
   const ring = new T.Mesh(geometry, material(
-    { uAlpha: { value: 0 }, uColor: { value: new T.Color("#e4eaff") }, uLine: { value: 0 } },
+    { uAlpha: { value: 0 }, uColor: { value: new T.Color("#e4eaff") } },
     "varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
-    `varying vec2 vUv; uniform float uAlpha,uLine; uniform vec3 uColor;
+    `varying vec2 vUv; uniform float uAlpha; uniform vec3 uColor;
      void main(){float d=length(vUv-.5)*2.; float rim=exp(-pow((d-.82)/.025,2.));
-       float soft=exp(-pow((d-.82)/.09,2.));
-       float fw=fwidth(d), line=1.-smoothstep(.55*fw,1.45*fw,abs(d-.82));
-       gl_FragColor=vec4(uColor,mix(rim*.7+soft*.3,line,uLine)*uAlpha);}`
+       float soft=exp(-pow((d-.82)/.09,2.));gl_FragColor=vec4(uColor,(rim*.7+soft*.3)*uAlpha);}`
   ));
   const meteor = new T.Mesh(geometry, material(
     { uHead: { value: new T.Vector2() }, uViewport: { value: new T.Vector2(1, 1) }, uAlpha: { value: 0 }, uLength: { value: 64 }, uDirection: { value: new T.Vector2(0.86, 0.51) } },
@@ -265,68 +45,50 @@ function starAccents(T, scene) {
        float thin=exp(-pow((vUv.y-.5)*16.,2.));float glow=exp(-pow((vUv.y-.5)*5.,2.));
        gl_FragColor=vec4(.93,.92,1.,(thin*.8+glow*.2)*tail*uAlpha);}`
   ));
-  meteor.material.side = T.DoubleSide;
-  ring.renderOrder = 80;
-  meteor.renderOrder = 81;
-  ring.frustumCulled = meteor.frustumCulled = false;
-  ring.visible = meteor.visible = false;
+  meteor.material.side = T.DoubleSide; ring.renderOrder = 80; meteor.renderOrder = 81;
+  ring.frustumCulled = meteor.frustumCulled = false; ring.visible = meteor.visible = false;
   scene.add(ring, meteor);
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let pulse = null, meteorStart = null, nextMeteor = 4 + Math.random() * 3, origin = { x: 0, y: 0 };
   return {
-    ink: false,
     pulse(sprite, t) { pulse = { sprite, start: t }; },
     clear() { pulse = null; ring.visible = false; },
     update(t, expanded, camera, w, h, quiet) {
-      ring.visible = false;
-      meteor.visible = false;
-      if (!expanded || reduceMotion.matches) {
-        pulse = null; meteorStart = null; nextMeteor = t + 12; return;
-      }
+      ring.visible = false; meteor.visible = false;
+      if (!expanded || reduceMotion.matches) { pulse = null; meteorStart = null; nextMeteor = t + 12; return; }
       if (pulse) {
         const age = (t - pulse.start) / 1.05, s = pulse.sprite;
         if (age >= 1 || !s.body.visible) pulse = null;
         else {
-          ring.visible = true;
-          ring.position.copy(s.body.position);
-          ring.quaternion.copy(camera.quaternion);
-          ring.scale.setScalar((s.displayRadius || s.r) * (1 + 1.15 * (1 - Math.pow(1 - age, 2))) / 0.82);
+          ring.visible = true; ring.position.copy(s.body.position); ring.quaternion.copy(camera.quaternion);
+          ring.scale.setScalar((s.displayRadius||s.r) * (1 + 1.15 * (1 - Math.pow(1 - age, 2))) / 0.82);
           ring.material.uniforms.uAlpha.value = 0.36 * Math.sin(Math.PI * Math.sqrt(age)) * Math.pow(1 - age, 0.65);
           const color = s.body.material.uniforms?.uColor?.value;
-          ring.material.uniforms.uLine.value = this.ink ? 1 : 0;
-          if (this.ink) {
-            ring.material.uniforms.uColor.value.set("#3a2f29");
-            ring.material.uniforms.uAlpha.value *= 2.2;
-          } else if (color?.isVector3) {
-            ring.material.uniforms.uColor.value.setRGB(0.4 + 0.6 * color.x, 0.4 + 0.6 * color.y, 0.4 + 0.6 * color.z);
-          } else {
-            ring.material.uniforms.uColor.value.set("#e4eaff");
-          }
+          if (color?.isVector3) ring.material.uniforms.uColor.value.setRGB(0.4 + 0.6 * color.x, 0.4 + 0.6 * color.y, 0.4 + 0.6 * color.z);
+          else ring.material.uniforms.uColor.value.set("#e4eaff");
         }
       }
       if (meteorStart === null && t >= nextMeteor && !quiet) {
-        meteorStart = t;
-        origin = { x: w * (0.08 + Math.random() * 0.45), y: h * (0.12 + Math.random() * 0.34) };
+        meteorStart = t; origin = { x: w * (0.08 + Math.random() * 0.45), y: h * (0.12 + Math.random() * 0.34) };
         meteor.material.uniforms.uLength.value = Math.min(115, w * 0.29);
       }
       if (meteorStart !== null) {
         const age = (t - meteorStart) / 1.5;
-        if (age >= 1) {
-          meteorStart = null; nextMeteor = t + 14 + Math.random() * 10; return;
-        }
+        if (age >= 1) { meteorStart = null; nextMeteor = t + 14 + Math.random() * 10; return; }
         meteor.visible = true;
         const u = meteor.material.uniforms, travel = Math.min(220, w * 0.56) * age;
-        u.uViewport.value.set(w, h);
-        u.uHead.value.set(origin.x + travel * 0.86, origin.y + travel * 0.51);
+        u.uViewport.value.set(w, h); u.uHead.value.set(origin.x + travel * 0.86, origin.y + travel * 0.51);
         u.uAlpha.value = 0.65 * Math.pow(Math.sin(Math.PI * age), 0.8) * (quiet ? 0.3 : 1);
       }
     }
   };
 }
 
-/* ============================================================
- * 3. 颜色与基础着色映射
- * ============================================================ */
+class DisplayColor extends Three.Color {
+  setHex(value) { return super.setHex(value, Three.LinearSRGBColorSpace); }
+  setStyle(value) { return super.setStyle(value, Three.LinearSRGBColorSpace); }
+}
+const THREE = { ...Three, Color: DisplayColor, OrbitControls: TrackballControls };
 const Q = { hiNeg: [218, 161, 124], hiPos: [233.68, 213.92, 179.05], loNeg: [190, 194, 236], loPos: [195, 167, 222] };
 const BLUE = [200, 214, 251];
 const R5 = 10, STEP = 0.7;
@@ -372,6 +134,7 @@ function layout(nodes, links, softlinks) {
       dx *= inv; dy *= inv; dz *= inv; fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
     for (const [i, j, k, rest] of edges) {
+      // 🌟【修复 2】：严格按三维向量差计算边力，修复 dz 算式
       const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[i].z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01, f = k * (dist - rest) / dist;
       fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
@@ -391,7 +154,7 @@ function bodyTexture(col) {
   if (_bodyCache[key]) return _bodyCache[key];
   const S = 512, cv = document.createElement("canvas"); cv.width = cv.height = S;
   const x = cv.getContext("2d"), c = S / 2, g = x.createRadialGradient(c, c, 0, c, c, c);
-  const solid = "rgb(" + (col[0] | 0) + "," + (col[1] | 0) + "," + (col[2] | 0) + ")";
+  const solid = "rgb(" + (col[0]|0) + "," + (col[1]|0) + "," + (col[2]|0) + ")";
   g.addColorStop(0, solid); g.addColorStop(0.91, solid); g.addColorStop(0.945, "#fff"); g.addColorStop(0.978, solid); g.addColorStop(1, "rgba(0,0,0,0)");
   x.fillStyle = g; x.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(cv); t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; _bodyCache[key] = t; return t;
@@ -407,145 +170,56 @@ function haloTexture(kind) {
   const t = new THREE.CanvasTexture(cv); t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; _haloTex[kind] = t; return _haloTex[kind];
 }
 
-/* ============================================================
- * 4. 核心渲染总装 (星轨公转、星形变换、流星、微尘与标签)
- * ============================================================ */
-function createRenderer(container, opts = {}) {
+function createRenderer(container, opts) {
+  opts = opts || {};
   const T = THREE;
-  let W = container.clientWidth || window.innerWidth || 1;
-  let H = container.clientHeight || window.innerHeight || 1;
+  let W = window.innerWidth, H = window.innerHeight;
   let shape = opts.shape || localStorage.getItem('memory_sky_shape') || "free";
-
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(opts.expanded ? 68 : 60, W / H, 0.5, 6e3);
   const DEF_POS = new T.Vector3(0, 0, 240);
   const EXP_POS = new T.Vector3(0, 0, 260);
-  const CORE_POS = new T.Vector3(0, 0, 0);
   camera.position.copy(opts.expanded ? EXP_POS : DEF_POS);
-
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
   renderer.outputColorSpace = T.LinearSRGBColorSpace;
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.setSize(W, H);
   renderer.domElement.style.cssText = "display:block;width:100%;height:100%;position:absolute;top:0;left:0;z-index:0;";
   container.appendChild(renderer.domElement);
-
+  
   const controls = new T.OrbitControls(camera, renderer.domElement);
-  controls.staticMoving = false;
-  controls.dynamicDampingFactor = 0.12;
-  controls.rotateSpeed = 2;
-  controls.noPan = true;
-  controls.minDistance = 40;
-  controls.maxDistance = 820;
-  controls.enabled = !!opts.expanded;
-
+  controls.staticMoving = false; controls.dynamicDampingFactor = 0.12; controls.rotateSpeed = 2; controls.noPan = true; controls.minDistance = 40; controls.maxDistance = 820; controls.enabled = !!opts.expanded;
+  
   const accents = starAccents(T, scene);
-  const foreground = lensDust(T);
-  if (foreground) scene.add(foreground);
-
   const raycaster = new T.Raycaster();
   const mouse = new T.Vector2();
-
-  let nodes = [], links = [], softlinks = [], sprites = [];
-  let raf = 0, alive = true, t0 = null, _tAcc = 0, _rawLast = 0;
-  let shapeMix = 0, ringMix = 0, galaxyMix = 0, spiralAngle = 0;
-  let orbitLines = null;
-
-  const spiralView = new T.Vector3(), ringView = new T.Vector3(), galaxyView = new T.Vector3();
-
-  function arrangeSpiral() {
-    const members = sprites.map(s => ({ id: s.n.id, radius: s.r, core: s.n.kind === "core" }));
-    const rings = new Map(ringLayout(members, hash).map(p => [p.id, p]));
-    const galaxies = new Map(galaxyLayout(members, hash).map(p => [p.id, p]));
-
-    sprites.forEach((s) => {
-      const rp = rings.get(s.n.id);
-      s.ring = new T.Vector3(rp?.x || 0, rp?.y || 0, rp?.z || 0);
-      const gp = galaxies.get(s.n.id);
-      s.galaxy = new T.Vector3(gp?.x || 0, gp?.y || 0, gp?.z || 0);
-      s.orbit = orbitFor({ id: s.n.id, core: s.n.kind === "core" }, hash);
-    });
-
-    if (orbitLines) {
-      scene.remove(orbitLines);
-      orbitLines.geometry.dispose();
-      orbitLines.material.dispose();
-    }
-
-    const points = [], point = new T.Vector3();
-    const drawn = sprites.filter(s => s.orbit.radius && s.r >= impRadius(5))
-      .sort((a, b) => b.r - a.r || a.n.id.localeCompare(b.n.id))
-      .slice(0, 6);
-
-    for (const s of drawn) {
-      for (let i = 0; i < 128; i++) {
-        for (const step of [i, i + 1]) {
-          orbitPosition({ ...s.orbit, phase: 0, rate: 1 }, (step / 128) * Math.PI * 2, point);
-          points.push(point.x, point.y, point.z);
-        }
-      }
-    }
-
-    const geometry = new T.BufferGeometry();
-    geometry.setAttribute("position", new T.Float32BufferAttribute(points, 3));
-    orbitLines = new T.LineSegments(geometry, threadMaterial(0xe6dcc6, 0.4, 0.5));
-    orbitLines.visible = false;
-    scene.add(orbitLines);
-  }
-
+  let nodes = [], links = [], softlinks = [], sprites = [], raf = 0, alive = true, t0 = null, _tAcc = 0, _rawLast = 0;
+  
   function clear() {
-    accents.clear();
     sprites.forEach(s => { scene.remove(s.body); scene.remove(s.glow); });
     sprites = [];
   }
-
+  
   function build() {
     clear();
     nodes.forEach(n => {
       const col = nodeColor(n), r = nodeRadius(n);
       const isCore = n.kind === "core";
-      const bMat = lightMaterial(col, { core: isCore, stroke: col });
-      const body = new T.Sprite(bMat);
-      body.position.set(n.x, n.y, n.z);
-      const bScale = r * (isCore ? 3.0 : 2.05);
-      body.scale.set(bScale, bScale, 1);
-      body.renderOrder = 2;
-      body.userData = n;
+      const bMat = new T.SpriteMaterial({ map: bodyTexture(col), transparent: true, depthWrite: false, depthTest: false });
+      const body = new T.Sprite(bMat); body.position.set(n.x, n.y, n.z);
+      const bScale = r * (isCore ? 3.0 : 2.05); body.scale.set(bScale, bScale, 1); body.renderOrder = 2; body.userData = n;
 
-      const gMat = lightMaterial(isCore ? [159, 180, 232] : col, { halo: true, core: isCore });
-      const glow = new T.Sprite(gMat);
-      glow.position.set(n.x, n.y, n.z);
-      glow.renderOrder = 1;
-
-      scene.add(glow);
-      scene.add(body);
-      sprites.push({
-        n, body, glow, r,
-        base: new T.Vector3(n.x, n.y, n.z),
-        ph: hash(n.id, 9) * 6.28,
-        ph2: hash(n.id, 11) * 6.28
-      });
+      const gMat = new T.SpriteMaterial({ map: haloTexture(isCore ? "core" : "normal"), color: new T.Color(isCore ? 0x9fb4e8 : 0xffffff), transparent: true, depthWrite: false, depthTest: false, opacity: 0 });
+      const glow = new T.Sprite(gMat); glow.position.set(n.x, n.y, n.z); glow.renderOrder = 1;
+      scene.add(glow); scene.add(body);
+      sprites.push({ n, body, glow, r, base: new T.Vector3(n.x, n.y, n.z), ph: hash(n.id, 9) * 6.28 });
     });
   }
 
   function animate(ts) {
     if (!alive) return;
     if (t0 == null) { t0 = ts; _rawLast = 0; }
-    const _raw = (ts - t0) / 1e3;
-    const frameDt = Math.min(0.05, Math.max(0, _raw - _rawLast));
-    _tAcc += frameDt;
-    _rawLast = _raw;
-    const t = _tAcc;
-
-    shapeMix = T.MathUtils.lerp(shapeMix, shape !== "free" ? 1 : 0, 1 - Math.exp(-frameDt / 0.65));
-    ringMix = T.MathUtils.lerp(ringMix, shape === "ring" ? 1 : 0, 1 - Math.exp(-frameDt / 0.65));
-    galaxyMix = T.MathUtils.lerp(galaxyMix, shape === "galaxy" ? 1 : 0, 1 - Math.exp(-frameDt / 0.65));
-    if (shape !== "free") spiralAngle += frameDt * 0.035;
-
-    if (foreground) {
-      foreground.material.uniforms.uTime.value = t;
-      foreground.material.uniforms.uDpr.value = renderer.getPixelRatio();
-    }
+    const _raw = (ts - t0) / 1e3; const frameDt = Math.min(0.05, Math.max(0, _raw - _rawLast)); _tAcc += frameDt; _rawLast = _raw; const t = _tAcc;
 
     sprites.forEach(s => {
       const isCore = s.n.kind === "core";
@@ -557,23 +231,7 @@ function createRenderer(container, opts = {}) {
         const driftX = Math.sin(t * 0.3 + s.ph) * (3 + actBonus);
         const driftY = Math.cos(t * 0.25 + s.ph) * (3 + actBonus);
         s.body.position.set(s.base.x + driftX, s.base.y + driftY, s.base.z);
-
-        if (s.orbit && shapeMix > 1e-4) {
-          const c = Math.cos(spiralAngle), sn = Math.sin(spiralAngle);
-          orbitPosition(s.orbit, spiralAngle, spiralView);
-
-          const rx = s.ring.x * c - s.ring.y * sn, ry = s.ring.x * sn + s.ring.y * c;
-          ringView.set(rx, ry, s.ring.z);
-
-          const gx = s.galaxy.x * c - s.galaxy.y * sn, gy = s.galaxy.x * sn + s.galaxy.y * c;
-          galaxyView.set(gx, gy, s.galaxy.z);
-
-          spiralView.lerp(ringView, ringMix);
-          spiralView.lerp(galaxyView, galaxyMix);
-          s.body.position.lerp(spiralView, shapeMix);
-        }
       }
-
       s.glow.position.copy(s.body.position);
       const gs = s.r * 2.5;
       s.glow.scale.set(gs, gs, 1);
@@ -583,37 +241,16 @@ function createRenderer(container, opts = {}) {
       s.body.material.opacity = baseAlpha;
     });
 
-    if (orbitLines) {
-      const op = 0.4 * T.MathUtils.smoothstep(shapeMix, 0.85, 1) * (1 - ringMix);
-      orbitLines.material.opacity = op;
-      orbitLines.visible = op > 0.001;
-    }
-
     accents.update(t, opts.expanded, camera, W, H, false);
     controls.update();
     renderer.render(scene, camera);
     raf = requestAnimationFrame(animate);
   }
 
-  function resize() {
-    W = container.clientWidth || window.innerWidth || 1;
-    H = container.clientHeight || window.innerHeight || 1;
-    camera.aspect = W / H;
-    camera.updateProjectionMatrix();
-    renderer.setSize(W, H);
-  }
-
+  function resize() { W = window.innerWidth; H = window.innerHeight; camera.aspect = W / H; camera.updateProjectionMatrix(); renderer.setSize(W, H); }
   async function load() {
-    const d = structuredClone(opts.data);
-    nodes = d.nodes || [];
-    links = d.links || [];
-    softlinks = d.softlinks || [];
-    layout(nodes, links, softlinks);
-    build();
-    arrangeSpiral();
-    resize();
-    cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(animate);
+    const d = structuredClone(opts.data); nodes = d.nodes || []; links = d.links || []; softlinks = d.softlinks || [];
+    layout(nodes, links, softlinks); build(); resize(); cancelAnimationFrame(raf); raf = requestAnimationFrame(animate);
   }
 
   function onCanvasClick(event) {
@@ -645,11 +282,7 @@ function createRenderer(container, opts = {}) {
 
   return {
     setShape(newShape) { shape = newShape; },
-    resetView() {
-      controls.target.set(0, 0, 0);
-      camera.position.copy(EXP_POS);
-      camera.lookAt(0, 0, 0);
-    },
+    resetView() { controls.target.set(0, 0, 0); camera.position.copy(EXP_POS); camera.lookAt(0, 0, 0); },
     focus(id) {
       const s = sprites.find(s2 => s2.n.id === id);
       if (s) {
@@ -658,21 +291,13 @@ function createRenderer(container, opts = {}) {
       }
     },
     refresh: load,
-    destroy() {
-      alive = false;
-      cancelAnimationFrame(raf);
-      renderer.domElement.removeEventListener("click", onCanvasClick);
-      window.removeEventListener("resize", resize);
-      renderer.dispose();
-      if (renderer.domElement.parentElement) {
-        container.removeChild(renderer.domElement);
-      }
-    }
+    setFamily() {},
+    destroy() { alive = false; cancelAnimationFrame(raf); renderer.domElement.removeEventListener("click", onCanvasClick); window.removeEventListener("resize", resize); renderer.dispose(); container.removeChild(renderer.domElement); }
   };
 }
 
 /* ============================================================
- * 5. 向量嵌入引擎 (VectorEngine)
+ * 2. 向量嵌入引擎 (移植自 embedding_engine.py)
  * ============================================================ */
 class VectorEngine {
   constructor() {
@@ -752,7 +377,7 @@ class VectorEngine {
 const embeddingEngine = new VectorEngine();
 
 /* ============================================================
- * 6. Ombre 衰减引擎 (DecayEngine)
+ * 3. Ombre 衰减引擎 (移植自 decay_engine.py & importance.py)
  * ============================================================ */
 const DecayEngine = {
   decayLambda: 0.05,
@@ -823,7 +448,7 @@ const DecayEngine = {
 };
 
 /* ============================================================
- * 7. MemoryEngine 记忆中枢入口
+ * 4. Ombre Brain 记忆中枢与自省规划引擎
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
@@ -962,6 +587,7 @@ export const MemoryEngine = {
     return String(text).replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').toLowerCase();
   },
 
+  // 🌟【修复 3】：挂载 _vaultKey 与 _section，解决真实数据库键名与 ID 脱节问题
   _normalizeOmbreBucket(raw, id, type = 'dynamic', section = 'daily') {
     if (!raw) return null;
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -970,8 +596,8 @@ export const MemoryEngine = {
     
     const bucket = {
       id: raw.id || id,
-      _vaultKey: id,
-      _section: section,
+      _vaultKey: id, // 原始数据库真实存储键
+      _section: section, // daily | permanent
       title: raw.title || tags[0] || (type === 'permanent' ? '核心准则' : (type === 'i' ? '自我认知' : '心底印记')),
       content: content,
       tags: tags,
@@ -996,6 +622,7 @@ export const MemoryEngine = {
     return bucket;
   },
 
+  // 🌟【修复 3】：传出精准的所属分区和真实存储键
   getAllBuckets() {
     const buckets = [];
     if (!window.PhoneAPI?.EchoVault) return buckets;
@@ -1187,6 +814,7 @@ export const MemoryEngine = {
     return { pinned, recalled, selfConcepts };
   },
 
+  // 🌟【修复 3】：优先使用 _vaultKey 检索真实数据库条目，彻底杜绝回写空转
   touch(bucketId, ripple = true) {
     if (!window.PhoneAPI?.EchoVault) return;
     const vault = window.PhoneAPI.EchoVault.getData() || {};
@@ -1257,6 +885,7 @@ export const MemoryEngine = {
     return selected;
   },
 
+  // 🌟【修复 3】：triggerDream 结合 _vaultKey 精确回写见证日期，见证 3 次稳健升级为 I
   async triggerDream() {
     window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
     const allBuckets = this.getAllBuckets();
@@ -1441,6 +1070,7 @@ ${crystalHint}
     return await this.autoManageMemory(true);
   },
 
+  // 🌟【修复 4】：按 roleId 拆分进度键名，杜绝多角色串流冲突
   async autoManageMemory(force = false) {
     if (this._isSummarizing) return;
 

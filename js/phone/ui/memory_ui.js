@@ -283,7 +283,7 @@ export const MemoryUI = {
             }
         }
         this.closeSkyConsole();
-        const names = { free: '自由星系', spiral: '恒星轨道', ring: '星环模式' };
+        const names = { free: '自由星系', spiral: '恒星轨道', ring: '星环模式', galaxy: '银河涡旋' };
         window.PhoneAPI?.showToast?.(`🌌 已切换为：${names[shape] || shape}`);
     },
 
@@ -766,7 +766,6 @@ export const MemoryUI = {
     }
 };
 
-// 🌟【修复 1】：完整挂载所有全局映射函数，实现真实调用闭环
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);
@@ -778,6 +777,6 @@ if (typeof window !== 'undefined') {
     window.openSkyConsole = () => MemoryUI.openSkyConsole();
     window.showImportanceAudit = () => MemoryUI.showImportanceAudit();
     window.focusGalaxy = (mode) => MemoryUI.focusGalaxy(mode);
-    window.changeSkyShape = (shape) => MemoryUI.changeSkyShape(shape); // 🌟 修复空函数
+    window.changeSkyShape = (shape) => MemoryUI.changeSkyShape(shape);
     window.resetSkyView = () => MemoryUI.resetSkyView();
 }

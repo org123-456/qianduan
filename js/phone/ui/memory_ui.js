@@ -766,7 +766,7 @@ export const MemoryUI = {
     }
 };
 
-// 🌟 全局映射统一补齐
+// 🌟【修复 1】：完整挂载所有全局映射函数，实现真实调用闭环
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);
@@ -778,6 +778,6 @@ if (typeof window !== 'undefined') {
     window.openSkyConsole = () => MemoryUI.openSkyConsole();
     window.showImportanceAudit = () => MemoryUI.showImportanceAudit();
     window.focusGalaxy = (mode) => MemoryUI.focusGalaxy(mode);
-    window.changeSkyShape = () => {};
+    window.changeSkyShape = (shape) => MemoryUI.changeSkyShape(shape); // 🌟 修复空函数
     window.resetSkyView = () => MemoryUI.resetSkyView();
 }

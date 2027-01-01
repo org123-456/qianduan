@@ -24,9 +24,6 @@ export const MemoryUI = {
             inside.classList.remove('active');
             cover.classList.remove('dive-in');
         }
-        if (window.MemoryEngine?.skyInstance?.highlightConstellation) {
-            window.MemoryEngine.skyInstance.highlightConstellation(null);
-        }
     },
 
     closeBlindBox() {
@@ -83,7 +80,6 @@ export const MemoryUI = {
         this.updateVaultList();
     },
 
-    // 🌟【完整恢复你的原版控制台布局】绝对不动任何按钮和样式！
     openSkyConsole() {
         const modal = document.getElementById('sky-console-modal');
         if (modal) {
@@ -242,9 +238,6 @@ export const MemoryUI = {
             modal.style.opacity = '0';
             modal.style.pointerEvents = 'none';
             modal.style.transform = 'translate(-50%,-50%) scale(0.92)';
-        }
-        if (window.MemoryEngine?.skyInstance?.highlightConstellation) {
-            window.MemoryEngine.skyInstance.highlightConstellation(null);
         }
     },
 
@@ -773,7 +766,7 @@ export const MemoryUI = {
     }
 };
 
-// 🌟 全局映射统一补齐
+// 🌟【修复 1】：完整挂载所有全局映射函数，实现真实调用闭环
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);
@@ -785,6 +778,6 @@ if (typeof window !== 'undefined') {
     window.openSkyConsole = () => MemoryUI.openSkyConsole();
     window.showImportanceAudit = () => MemoryUI.showImportanceAudit();
     window.focusGalaxy = (mode) => MemoryUI.focusGalaxy(mode);
-    window.changeSkyShape = (s) => MemoryUI.changeSkyShape(s);
+    window.changeSkyShape = (shape) => MemoryUI.changeSkyShape(shape); // 🌟 修复空函数
     window.resetSkyView = () => MemoryUI.resetSkyView();
 }

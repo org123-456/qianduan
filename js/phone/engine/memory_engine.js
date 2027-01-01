@@ -89,24 +89,24 @@ class DisplayColor extends Three.Color {
   setStyle(value) { return super.setStyle(value, Three.LinearSRGBColorSpace); }
 }
 const THREE = { ...Three, Color: DisplayColor, OrbitControls: TrackballControls };
-const Q = { hiNeg: [218, 161, 124], hiPos: [233.68, 213.92, 179.05], loNeg: [190, 194, 236], loPos: [195, 167, 222] };
-const BLUE = [200, 214, 251];
+const Q = { hiNeg: [218, 161, 124], hiPos: [240, 215, 175], loNeg: [180, 185, 235], loPos: [205, 175, 235] };
+const BLUE = [190, 215, 255];
 
-// 🌟【关键修正 1：极致精致的星体尺寸】将原版巨大的 10+ 尺寸，彻底缩小到 1.6 ~ 4.2 的灵动星芒
-const R_BASE = 2.4, STEP = 0.85;
+// 🌟【星体尺寸分级体系】保证在手机端清晰可辨、质感出众
+const R_BASE = 4.2, STEP = 0.88;
 function impRadius(i) { 
   const clampedImp = Math.max(1, Math.min(10, i || 5));
-  const normalized = clampedImp > 5 ? clampedImp / 2 : clampedImp; // 归一到 1~5
+  const normalized = clampedImp > 5 ? clampedImp / 2 : clampedImp;
   return R_BASE * Math.pow(STEP, 5 - normalized); 
 }
-const SIZE = { core: 4.8, baseline: 2.6, wiki: 2.0 };
+const SIZE = { core: 8.5, baseline: 5.2, wiki: 4.2 };
 
 function emotionColor(v, a) {
   const vv = Number.isFinite(+v) ? +v : 0; const aa = Number.isFinite(+a) ? +a : 0;
   if (aa >= 0.5) return (vv >= 0 ? Q.hiPos : Q.hiNeg).slice();
   return (vv >= 0 ? Q.loPos : Q.loNeg).slice();
 }
-function nodeColor(n) { return n.kind === "core" ? [180, 215, 255] : (n.kind === "event" ? emotionColor(n.valence, n.arousal) : BLUE.slice()); }
+function nodeColor(n) { return n.kind === "core" ? [180, 220, 255] : (n.kind === "event" ? emotionColor(n.valence, n.arousal) : BLUE.slice()); }
 function nodeRadius(n) { return n.kind === "core" ? SIZE.core : n.kind === "baseline" ? SIZE.baseline : n.kind === "wiki" ? SIZE.wiki : impRadius(n.importance); }
 function hash(str, seed) {
   let h = 2166136261 ^ (seed || 0);
@@ -125,7 +125,7 @@ function parseSafeTimestamp(dateStr) {
   return 0;
 }
 
-// 🌟【关键修正 2：弹簧引力布局优化】
+// 弹簧引力拓扑布局
 function layout(nodes, links, softlinks) {
   const idx = Object.create(null);
   nodes.forEach((n, i) => {
@@ -136,8 +136,8 @@ function layout(nodes, links, softlinks) {
   });
 
   const edges = [];
-  (links || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.04, 85]); });
-  (softlinks || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.015, 110]); });
+  (links || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.05, 75]); });
+  (softlinks || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.02, 105]); });
 
   const N = nodes.length, REP = 1800, CENTER = 2.5e-4;
   const space = nodes.map(n => n.pinned ? 1 : 0.8 + 1.6 * Math.pow(hash(n.id, 73), 1.6));
@@ -155,7 +155,7 @@ function layout(nodes, links, softlinks) {
       dx *= inv; dy *= inv; dz *= inv; fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
     for (const [i, j, k, rest] of edges) {
-      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[j].z; // 修：原来是 j 减 j，永远为 0
+      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[i].z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01, f = k * (dist - rest) / dist;
       fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
@@ -166,14 +166,15 @@ function layout(nodes, links, softlinks) {
       nodes[i].x += Math.max(-10, Math.min(10, fx[i])) * cool; nodes[i].y += Math.max(-10, Math.min(10, fy[i])) * cool; nodes[i].z += Math.max(-10, Math.min(10, fz[i])) * cool;
     }
   }
-  // 整片星海收进固定的盒子里：记忆越多也不会散出屏幕、不会有星星贴到镜头上
+
   const fit = (axis, limit) => {
     const far = nodes.map(n => Math.abs(n[axis])).sort((a, b) => a - b)[Math.floor(N * 0.92)] || 1;
     nodes.forEach(n => { n[axis] = limit * 1.25 * Math.tanh(n[axis] / far * 0.9); });
   };
-  fit("x", 105); fit("y", 170); fit("z", 95);
+  fit("x", 110); fit("y", 175); fit("z", 95);
 }
 
+// 🌟【发光星体核心贴图】提高实心星核比例，告别针尖沙粒感
 const _bodyCache = {};
 function bodyTexture(col) {
   const key = (col[0] | 0) + "," + (col[1] | 0) + "," + (col[2] | 0);
@@ -181,13 +182,13 @@ function bodyTexture(col) {
   const S = 256, cv = document.createElement("canvas"); cv.width = cv.height = S;
   const x = cv.getContext("2d"), c = S / 2, g = x.createRadialGradient(c, c, 0, c, c, c);
   const k = al => "rgba(" + (col[0]|0) + "," + (col[1]|0) + "," + (col[2]|0) + "," + al + ")";
-  // 亮核只占很小一点，外面一层层淡出去，才像星星；实心色块会变成乒乓球
+  
   g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.07, "rgba(255,255,255,0.96)");
-  g.addColorStop(0.13, k(0.62));
-  g.addColorStop(0.28, k(0.2));
-  g.addColorStop(0.55, k(0.05));
-  g.addColorStop(1, k(0));
+  g.addColorStop(0.22, "#ffffff"); // 饱满的白炽星核
+  g.addColorStop(0.42, "rgb(" + (col[0]|0) + "," + (col[1]|0) + "," + (col[2]|0) + ")");
+  g.addColorStop(0.72, k(0.55));
+  g.addColorStop(0.92, k(0.18));
+  g.addColorStop(1, "rgba(0,0,0,0)");
   x.fillStyle = g; x.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(cv); t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; _bodyCache[key] = t; return t;
 }
@@ -197,16 +198,16 @@ function haloTexture(kind) {
   if (_haloTex[kind]) return _haloTex[kind];
   const S = 256, cv = document.createElement("canvas"); cv.width = cv.height = S;
   const x = cv.getContext("2d"), c = S / 2, g = x.createRadialGradient(c, c, 0, c, c, c);
-  g.addColorStop(0, "rgba(190,205,255,0.3)");
-  g.addColorStop(0.3, "rgba(167,190,255,0.1)");
-  g.addColorStop(0.8, "rgba(125,160,255,0.03)");
+  g.addColorStop(0, "rgba(220,235,255,0.7)");
+  g.addColorStop(0.3, "rgba(180,210,255,0.32)");
+  g.addColorStop(0.75, "rgba(130,175,255,0.08)");
   g.addColorStop(1, "rgba(0,0,0,0)");
   x.fillStyle = g; x.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(cv); t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; _haloTex[kind] = t; return _haloTex[kind];
 }
 
 /* ============================================================
- * 2. 3D 渲染器：极简空灵的星座渲染
+ * 2. 3D 渲染器：高质感 Memory Sky 星空与星座线渲染
  * ============================================================ */
 function createRenderer(container, opts) {
   opts = opts || {};
@@ -215,8 +216,8 @@ function createRenderer(container, opts) {
   let shape = opts.shape || localStorage.getItem('memory_sky_shape') || "free";
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(opts.expanded ? 68 : 60, W / H, 0.5, 6e3);
-  const DEF_POS = new T.Vector3(0, 0, 280);
-  const EXP_POS = new T.Vector3(0, 0, 310);
+  const DEF_POS = new T.Vector3(0, 0, 270);
+  const EXP_POS = new T.Vector3(0, 0, 290);
   camera.position.copy(opts.expanded ? EXP_POS : DEF_POS);
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
   renderer.outputColorSpace = T.LinearSRGBColorSpace;
@@ -230,10 +231,10 @@ function createRenderer(container, opts) {
   
   const accents = starAccents(T, scene);
 
-  // 远景星尘：只是背景，不能点
+  // 远景微尘背景
   renderer.domElement.style.background = "radial-gradient(70% 45% at 22% 26%,rgba(78,66,150,.26),transparent),radial-gradient(70% 45% at 84% 66%,rgba(44,82,146,.24),transparent),radial-gradient(60% 40% at 45% 92%,rgba(104,64,120,.18),transparent),#05060f";
   const dustGeo = new T.BufferGeometry(), dustPos = [], dustCol = [];
-  for (let i = 0; i < 1100; i++) {
+  for (let i = 0; i < 900; i++) {
     const u = hash("dust" + i, 11) * 2 - 1, th = hash("dust" + i, 12) * 6.2832, rr = 1100 + hash("dust" + i, 13) * 900, q = Math.sqrt(1 - u * u);
     dustPos.push(rr * q * Math.cos(th), rr * u, rr * q * Math.sin(th));
     const l = 0.12 + 0.6 * Math.pow(hash("dust" + i, 14), 2.4), warm = hash("dust" + i, 15) > 0.82;
@@ -259,7 +260,7 @@ function createRenderer(container, opts) {
     if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh.geometry.dispose(); softlinksLineMesh = null; }
   }
 
-  // 连线：每根线单独控制亮度。平时很淡，点中一颗星时只亮它自己那几根
+  // 🌟【连线材质优化】：纯净星轨青蓝，亮度提升至肉眼清晰可见
   function makeLines(pairs, hex) {
     const list = (pairs || []).filter(([a, b]) => spriteMap.has(a) && spriteMap.has(b)).map(([a, b]) => [spriteMap.get(a), spriteMap.get(b)]);
     if (!list.length) return null;
@@ -271,23 +272,26 @@ function createRenderer(container, opts) {
     mesh.userData = { list, tint: new T.Color(hex) };
     scene.add(mesh); return mesh;
   }
-  function updateLines(mesh, idle, lit) {
+
+  function updateLines(mesh, idleAlpha, litAlpha) {
     if (!mesh) return;
     const { list, tint } = mesh.userData, p = mesh.geometry.attributes.position, c = mesh.geometry.attributes.color;
     list.forEach(([a, b], i) => {
       const on = activeFocusId && (a.n.id === activeFocusId || b.n.id === activeFocusId);
-      const base = activeFocusId ? (on ? lit : idle * 0.35) : idle;
+      const alpha = activeFocusId ? (on ? litAlpha : 0.08) : idleAlpha;
       [a, b].forEach((s, j) => {
-        const v = base * (on ? 1 : s.depth);
         p.setXYZ(i * 2 + j, s.body.position.x, s.body.position.y, s.body.position.z);
-        c.setXYZ(i * 2 + j, tint.r * v, tint.g * v, tint.b * v);
+        c.setXYZ(i * 2 + j, tint.r * alpha, tint.g * alpha, tint.b * alpha);
       });
     });
     p.needsUpdate = true; c.needsUpdate = true;
   }
+
   function buildConstellationLines() {
-    linksLineMesh = makeLines(links, 0x9fb4e8);
-    softlinksLineMesh = makeLines(softlinks, 0x8d7cc4);
+    // 主星座线用高亮天青色 (0x80c8ff)，平时 0.72 亮度清晰可见
+    linksLineMesh = makeLines(links, 0x80c8ff);
+    // 弱连线用幽紫色 (0xb39ddb)
+    softlinksLineMesh = makeLines(softlinks, 0xb39ddb);
   }
 
   function build() {
@@ -299,30 +303,30 @@ function createRenderer(container, opts) {
       const bMat = new T.SpriteMaterial({ map: bodyTexture(col), transparent: true, depthWrite: false, depthTest: false, blending: T.AdditiveBlending });
       const body = new T.Sprite(bMat); 
       body.position.set(n.x, n.y, n.z);
-      // 🌟 精致缩放，绝不撑大
-      const bScale = r * (isCore ? 7.5 : 7); // 贴图大半是柔光，亮核只有这个的一成多
+      
+      const bScale = r * (isCore ? 3.2 : 2.4); 
       body.scale.set(bScale, bScale, 1); 
       body.renderOrder = 2; 
       body.userData = n;
 
       const gMat = new T.SpriteMaterial({ 
         map: haloTexture(isCore ? "core" : "normal"), 
-        color: new T.Color(isCore ? 0x9fb4e8 : 0xffffff), 
+        color: new T.Color(isCore ? 0xb5d4ff : 0xffffff), 
         transparent: true, 
         depthWrite: false, 
         depthTest: false, 
-        opacity: 0.35,
+        opacity: 0.5,
         blending: T.AdditiveBlending
       });
       const glow = new T.Sprite(gMat); 
       glow.position.set(n.x, n.y, n.z); 
-      glow.scale.set(bScale * 2.2, bScale * 2.2, 1);
+      glow.scale.set(bScale * 2.5, bScale * 2.5, 1);
       glow.renderOrder = 1; 
 
       scene.add(glow); 
       scene.add(body);
 
-      const sObj = { mul: 1, gMul: 2.2, depth: 1, n, body, glow, r, bScale, base: new T.Vector3(n.x, n.y, n.z), ph: hash(n.id, 9) * 6.28 };
+      const sObj = { mul: 1, gMul: 2.5, depth: 1, n, body, glow, r, bScale, base: new T.Vector3(n.x, n.y, n.z), ph: hash(n.id, 9) * 6.28 };
       sprites.push(sObj);
       spriteMap.set(n.id, sObj);
     });
@@ -330,17 +334,15 @@ function createRenderer(container, opts) {
     buildConstellationLines();
   }
 
-  // 🌟【关键修正 4：点击时星座优雅点亮】
   function highlightConstellation(selectedId) {
     activeFocusId = selectedId;
     if (!selectedId) {
-      // 恢复全体克制态
       sprites.forEach(s => {
         const isCore = s.n.kind === "core";
-        const baseAlpha = isCore ? 0.95 : Math.min(1.0, Math.max(0.25, (s.n.decay_score || 1.0) / 2.0));
+        const baseAlpha = isCore ? 0.98 : Math.min(1.0, Math.max(0.4, (s.n.decay_score || 1.0) / 2.0));
         s.body.material.opacity = baseAlpha;
-        s.glow.material.opacity = 0.35 * baseAlpha;
-        s.mul = 1; s.gMul = 2.2;
+        s.glow.material.opacity = 0.5 * baseAlpha;
+        s.mul = 1; s.gMul = 2.5;
       });
       return;
     }
@@ -360,19 +362,18 @@ function createRenderer(container, opts) {
       const isNeighbor = neighbors.has(s.n.id);
       if (isSelected) {
         s.body.material.opacity = 1.0;
-        s.glow.material.opacity = 0.9;
-        s.mul = 1.5; s.gMul = 3.5;
+        s.glow.material.opacity = 0.95;
+        s.mul = 1.4; s.gMul = 3.6;
       } else if (isNeighbor) {
-        s.body.material.opacity = 0.9;
-        s.glow.material.opacity = 0.6;
-        s.mul = 1.25; s.gMul = 2.6;
+        s.body.material.opacity = 0.92;
+        s.glow.material.opacity = 0.7;
+        s.mul = 1.2; s.gMul = 2.8;
       } else {
-        s.body.material.opacity = 0.22; // 无关星体退入暗调背景
-        s.glow.material.opacity = 0.03;
+        s.body.material.opacity = 0.15; // 无关星体退入暗调背景
+        s.glow.material.opacity = 0.04;
         s.mul = 0.85; s.gMul = 2.2;
       }
     });
-
   }
 
   function animate(ts) {
@@ -393,24 +394,27 @@ function createRenderer(container, opts) {
       }
       s.glow.position.copy(s.body.position);
 
-      // 大小封顶：不管离镜头多近，柔光最多 maxPx 像素（亮核是它的一成多），怎么放大都不会变成大球
+      // 🌟【像素尺寸平衡】：在手机端保证最小 22px，重要星 38~58px，清晰且饱满
       const dist = Math.max(1, camera.position.distanceTo(s.body.position));
       const pxPerUnit = H / (2 * Math.tan(camera.fov * Math.PI / 360) * dist);
-      const maxPx = isCore ? 78 : 30 + s.r * 9, minPx = 11;
-      const px = Math.max(minPx, Math.min(maxPx, s.bScale * pxPerUnit)) * s.mul;
-      s.depth = Math.max(0.25, Math.min(1, 1.35 - dist / 620));
+      const targetPx = isCore ? 72 : (24 + s.r * 6.5);
+      const minPx = isCore ? 52 : 20;
+      const maxPx = isCore ? 98 : 58;
+      const px = Math.max(minPx, Math.min(maxPx, targetPx)) * s.mul;
+      s.depth = Math.max(0.35, Math.min(1, 1.35 - dist / 620));
       s.body.scale.setScalar(px / pxPerUnit);
-      s.glow.scale.setScalar(px / pxPerUnit * s.gMul / s.mul);
+      s.glow.scale.setScalar((px / pxPerUnit) * s.gMul);
 
       if (!activeFocusId) {
-        const baseAlpha = isCore ? 0.95 : Math.min(1.0, Math.max(0.25, (s.n.decay_score || 1.0) / 2.0));
-        s.glow.material.opacity = (0.35 + 0.15 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
-        s.body.material.opacity = baseAlpha * (0.45 + 0.55 * s.depth);
+        const baseAlpha = isCore ? 0.98 : Math.min(1.0, Math.max(0.4, (s.n.decay_score || 1.0) / 2.0));
+        s.glow.material.opacity = (0.45 + 0.15 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
+        s.body.material.opacity = baseAlpha * (0.6 + 0.4 * s.depth);
       }
     });
 
-    updateLines(linksLineMesh, 0.36, 0.9);
-    updateLines(softlinksLineMesh, 0.05, 0.5);
+    // 🌟 提升连线平时的可见度（0.72 亮度），点击高亮时 1.0 满光
+    updateLines(linksLineMesh, 0.72, 1.0);
+    updateLines(softlinksLineMesh, 0.35, 0.85);
 
     accents.update(t, opts.expanded, camera, W, H, false);
     controls.update();
@@ -428,7 +432,7 @@ function createRenderer(container, opts) {
     const rect = renderer.domElement.getBoundingClientRect();
     mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    let object = null, best = 30; // 手指 30 像素内最近的那颗
+    let object = null, best = 38; // 稍微扩大手机点击判定半径
     const v = new T.Vector3();
     sprites.forEach(s => {
       v.copy(s.body.position).project(camera);
@@ -619,7 +623,7 @@ const DecayEngine = {
 };
 
 /* ============================================================
- * 5. MemoryEngine 主控制器：精粹星座拓扑
+ * 5. MemoryEngine 主控制器：精美独立星座群算法
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
@@ -879,12 +883,12 @@ export const MemoryEngine = {
     return count;
   },
 
-  // 🌟【关键修正 5：彻底消灭毛线团！留白高定星座算法】
+  // 🌟【精选独立星座算法】：生成像猎户座、北斗般清爽的连线，既有结构又绝不凌乱
   _buildSkyData() {
     const buckets = this.getAllBuckets();
     const nodes = [];
     
-    // 原初核心星
+    // 原初恒星核
     nodes.push({
       id: 'core_center',
       title: '原初恒星核',
@@ -901,7 +905,7 @@ export const MemoryEngine = {
         title: b.title,
         date: (b.created || '').split(' ')[0],
         content: b.content,
-        kind: b.pinned ? 'pin' : 'event', // 修：原来是 core，会全部叠在正中心而且点不开
+        kind: b.pinned ? 'pin' : 'event',
         importance: b.importance || 5,
         valence: b.valence,
         arousal: b.arousal,
@@ -912,15 +916,15 @@ export const MemoryEngine = {
       });
     });
 
-    const links = [];     // 真正重要的星座主干骨架
-    const softlinks = []; // 极稀疏的潜意识引力线
-    const degree = new Map(); // 铁律：单个星星至多连 2 条线，严禁缠绕
+    const links = [];
+    const softlinks = [];
+    const degree = new Map();
 
     const addLink = (a, b, isStrong = true) => {
       if (!a || !b || a === b) return;
       const degA = degree.get(a) || 0;
       const degB = degree.get(b) || 0;
-      if (degA >= 2 || degB >= 2) return; // 达到2条立刻停止，绝不连成网
+      if (degA >= 2 || degB >= 2) return; // 单星最多 2 根线，天然形成优美折线
 
       if (isStrong) {
         links.push([a, b]);
@@ -931,31 +935,45 @@ export const MemoryEngine = {
       degree.set(b, degB + 1);
     };
 
-    // 1. 核心骨架：原初恒星核仅指向最重要的 3 条永恒准则
-    const topCoreMemories = buckets.filter(b => b.pinned).slice(0, 3);
-    topCoreMemories.forEach(c => addLink('core_center', c.id, true));
+    // 1. 核心骨架：原初中心向 4 条关键核心记忆发出主星轨
+    const coreMemories = buckets.filter(b => b.pinned).slice(0, 4);
+    coreMemories.forEach(c => addLink('core_center', c.id, true));
 
-    // 2. 形成 3~5 组小巧精致的“独立微型星座”（每组仅 3~4 颗星互相串联，其余全部留白为散星）
-    const highImpMemories = buckets
-      .filter(b => !b.pinned && (b.importance || 5) >= 7)
-      .map(b => ({ id: b.id, time: parseSafeTimestamp(b.created || b.last_active), imp: b.importance }))
+    // 2. 按时间窗口分组构建独立星座：每 3~5 颗连续日子的记忆串成一个小星座
+    const timeSorted = buckets
+      .filter(b => !b.pinned)
+      .map(b => ({ id: b.id, time: parseSafeTimestamp(b.created || b.last_active), imp: b.importance || 5 }))
       .sort((a, b) => a.time - b.time);
 
-    // 严苛连线：仅将高重要度且在 24 小时内的连续事件首尾相连成优雅的折线（如北斗斗柄）
-    for (let i = 0; i < highImpMemories.length - 1; i++) {
-      const cur = highImpMemories[i];
-      const next = highImpMemories[i + 1];
-      const dtHours = Math.abs(next.time - cur.time) / (1000 * 3600);
-
-      if (dtHours <= 24 && dtHours > 0) {
-        addLink(cur.id, next.id, true);
+    let cluster = [];
+    for (let i = 0; i < timeSorted.length; i++) {
+      cluster.push(timeSorted[i]);
+      // 当累积 3~4 颗星或时间跨度超过 3 天时，将其连成一个精巧的星座图案
+      if (cluster.length >= 4 || (cluster.length >= 2 && i < timeSorted.length - 1 && (timeSorted[i + 1].time - timeSorted[i].time) > 3 * 86400 * 1000)) {
+        for (let j = 0; j < cluster.length - 1; j++) {
+          addLink(cluster[j].id, cluster[j + 1].id, true);
+        }
+        cluster = []; // 清空，让下一个星群保持独立，中间自然留白
       }
     }
 
-    // 3. 全局连线硬上限控制：整片星空连线总数绝对不超过 22 条！
-    if (links.length > 22) links.length = 22;
+    // 3. 标签语义弱引力丝线：相同标签的记忆之间点缀 10~15 根淡紫丝线
+    const tagMap = new Map();
+    buckets.forEach(b => {
+      const tagList = Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，\s]+/);
+      tagList.filter(t => t && t.length > 1 && t !== '日常').forEach(t => {
+        if (!tagMap.has(t)) tagMap.set(t, []);
+        tagMap.get(t).push(b.id);
+      });
+    });
 
-    console.log(`[Memory Sky] 优雅拓扑完成: 节点 ${nodes.length} 颗, 星座线精炼至 ${links.length} 条 (大部分星体自然留白)`);
+    tagMap.forEach(ids => {
+      if (ids.length >= 2 && softlinks.length < 18) {
+        addLink(ids[0], ids[1], false);
+      }
+    });
+
+    console.log(`[Memory Sky] 星座生成完毕: 星体 ${nodes.length} 颗, 星座实线 ${links.length} 条, 弱连线 ${softlinks.length} 条`);
     return { nodes, links, softlinks };
   },
 

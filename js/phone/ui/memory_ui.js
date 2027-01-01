@@ -46,7 +46,6 @@ export const MemoryUI = {
         this.updateVaultList();
     },
 
-    // 🌟 纯净记忆库界面：包含搜索栏、导入导出与手札列表
     renderMemoryVault() {
         let container = document.getElementById('vault-list-container');
         if (!container) {
@@ -81,7 +80,7 @@ export const MemoryUI = {
         this.updateVaultList();
     },
 
-    // 🌟【升级】星海控制台：增加向量配置与自省做梦入口
+    // 🌟【升级】控制台增加 Ombre 重要度审计视图入口
     openSkyConsole() {
         const modal = document.getElementById('sky-console-modal');
         if (modal) {
@@ -93,6 +92,9 @@ export const MemoryUI = {
                     </button>
                     <button type="button" onclick="window.MemoryEngine?.triggerDream?.();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:linear-gradient(135deg,#4c1d95,#6d28d9);color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;box-shadow:0 2px 8px rgba(109,40,217,0.3);">
                         🌙 触发深夜做梦自省 (Dream)
+                    </button>
+                    <button type="button" onclick="window.PhoneUI.showImportanceAudit();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#f8fafc;color:#475569;border:1px solid #cbd5e1;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
+                        ⭐ 查看核心记忆审计 (Ombre)
                     </button>
                     <button type="button" onclick="window.PhoneUI.exportMemoryVault();window.PhoneUI.closeSkyConsole();" style="padding:12px;background:#6366f1;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;">
                         📖 导出记忆手札 (.txt 文本)
@@ -111,6 +113,43 @@ export const MemoryUI = {
         if (modal) { modal.style.zIndex = '10000'; modal.classList.add('show'); }
     },
 
+    // 🌟【新增】重要度阶梯审计弹窗
+    showImportanceAudit() {
+        if (!window.MemoryEngine?.surfaceByImportance) return;
+        const list = window.MemoryEngine.surfaceByImportance(6, 15);
+        if (!list.length) {
+            window.PhoneAPI?.showToast?.("暂无核心重要记忆");
+            return;
+        }
+
+        const linesHtml = list.map(b => `
+            <div style="padding:10px 12px;background:rgba(255,255,255,0.05);border-left:3px solid #818cf8;border-radius:6px;margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;font-size:12px;color:#c4b5fd;margin-bottom:4px;">
+                    <b>${this.escapeHtml(b.title)}</b>
+                    <span>★ ${b.importance || 5}/10</span>
+                </div>
+                <div style="font-size:12px;color:#e2e8f0;line-height:1.5;">${this.escapeHtml(b.content)}</div>
+            </div>
+        `).join('');
+
+        const modal = document.createElement('div');
+        modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.65);z-index:99999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(6px);padding:20px;box-sizing:border-box;';
+        modal.innerHTML = `
+            <div style="background:#1b1e2e;border:1px solid #3d466b;border-radius:16px;width:100%;max-width:380px;max-height:80vh;overflow-y:auto;padding:20px;color:#fff;box-sizing:border-box;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+                    <h3 style="margin:0;font-size:16px;color:#9fb4e8;">⭐ 核心记忆阶梯审计</h3>
+                    <button id="close-audit-btn" style="background:none;border:none;color:#94a3b8;font-size:18px;cursor:pointer;">✕</button>
+                </div>
+                <div style="font-size:11px;color:#94a3b8;margin-bottom:12px;line-height:1.4;">
+                    按 Ombre 阶梯保底算法拉取的最核心人生印记（抗衰减）：
+                </div>
+                <div>${linesHtml}</div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+        modal.querySelector('#close-audit-btn').onclick = () => modal.remove();
+    },
+
     closeSkyConsole() {
         const bg = document.getElementById('sky-console-bg');
         const modal = document.getElementById('sky-console-modal');
@@ -118,7 +157,6 @@ export const MemoryUI = {
         if (modal) modal.classList.remove('show');
     },
 
-    // 🌟【升级】星体详情弹窗：展示 Ombre 记忆心境与唤醒次数
     showMemoryStarDetail(node) {
         if (!node) return;
         let modalBg = document.getElementById('star-detail-bg');
@@ -144,7 +182,6 @@ export const MemoryUI = {
         const rawContent = (node.content || '暂无内容').replace(/---/g, '\n').trim();
         const contentHtml = this.escapeHtml(rawContent).replace(/\n/g, '<br style="margin-bottom:8px;">');
 
-        // Ombre 专属元数据展示
         const whyRemembered = node.why_remembered ? `
             <div style="margin-top:12px;padding:8px 10px;background:rgba(139,92,246,0.15);border-left:3px solid #a78bfa;border-radius:4px;font-size:11px;color:#c4b5fd;line-height:1.5;">
                 <div style="font-weight:600;margin-bottom:2px;">💭 留存心境：</div>
@@ -432,7 +469,6 @@ export const MemoryUI = {
             .toLowerCase();
     },
 
-    // 🌟 智能去重导入：直接联动 MemoryEngine 的万能解析能力
     async importMemoryVault(event) {
         if (!event?.target?.files || !event.target.files.length) {
             let fileInput = document.getElementById('temp-memory-file-input');
@@ -457,7 +493,6 @@ export const MemoryUI = {
             if (file.size > 20 * 1024 * 1024) throw new Error('文件超过 20MB，已停止导入');
             const text = await file.text();
             
-            // 直接交由 MemoryEngine 的智能标准化导入器处理
             if (window.MemoryEngine?.importJsonMemories) {
                 const count = window.MemoryEngine.importJsonMemories(text);
                 if (count > 0) {
@@ -466,7 +501,6 @@ export const MemoryUI = {
                 }
             }
 
-            // 兜底原生导入
             const payload = JSON.parse(text);
             const api = window.PhoneAPI;
             if (!api?.EchoVault?.getData || !api?.EchoVault?.saveData) throw new Error('记忆库存储接口不可用');
@@ -589,11 +623,16 @@ export const MemoryUI = {
                     let content = (typeof item === 'string' ? item : item?.content || '').replace(/---/g, '\n').trim();
                     const tags = item?.tags || '日常';
                     const why = item?.why_remembered ? `<div style="margin-top:6px;font-size:11px;color:#818cf8;background:#f5f3ff;padding:4px 8px;border-radius:6px;">💭 心境: ${this.escapeHtml(item.why_remembered)}</div>` : '';
+                    
+                    // 🌟 沉淀已结案状态标记
+                    const resolvedBadge = item?.resolved ? `<span style="background:#f1f5f9;color:#94a3b8;padding:1px 5px;border-radius:4px;font-size:10px;margin-left:4px;">🍃 已安然沉淀</span>` : '';
+                    const decayScore = item?.decay_score ? `<span style="font-size:10px;color:#cbd5e1;margin-left:6px;">(活跃度: ${item.decay_score})</span>` : '';
+
                     html += `
                     <div class="ev-card" style="background:#fff;border:1px solid #f1f5f9;border-radius:16px;padding:14px;box-shadow:0 2px 8px rgba(0,0,0,0.02);margin-bottom:10px;">
                         <div class="ev-card-header" style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-bottom:8px;">
-                            <span><i class="ph-bold ph-calendar-blank"></i> ${date}</span>
-                            <span style="background:#f1f5f9;color:#64748b;padding:2px 8px;border-radius:10px;font-size:11px;"># ${this.escapeHtml(tags)}</span>
+                            <span><i class="ph-bold ph-calendar-blank"></i> ${date} ${decayScore}</span>
+                            <span style="background:#f1f5f9;color:#64748b;padding:2px 8px;border-radius:10px;font-size:11px;"># ${this.escapeHtml(tags)} ${resolvedBadge}</span>
                         </div>
                         <div class="ev-body" style="font-size:13px;line-height:1.6;color:#334155;white-space:pre-wrap;word-break:break-word;">${this.escapeHtml(content)}</div>
                         ${why}
@@ -722,7 +761,6 @@ export const MemoryUI = {
     }
 };
 
-// 🌟 全局挂载
 if (typeof window !== 'undefined') {
     window.PhoneUI = window.PhoneUI || {};
     Object.assign(window.PhoneUI, MemoryUI);

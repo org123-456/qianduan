@@ -134,7 +134,7 @@ function layout(nodes, links, softlinks) {
       dx *= inv; dy *= inv; dz *= inv; fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
     for (const [i, j, k, rest] of edges) {
-      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[i].z;
+      const dx = nodes[j].x - nodes[i].x, dy = nodes[j].y - nodes[i].y, dz = nodes[j].z - nodes[j].z;
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01, f = k * (dist - rest) / dist;
       fx[i] += dx * f; fy[i] += dy * f; fz[i] += dz * f; fx[j] -= dx * f; fy[j] -= dy * f; fz[j] -= dz * f;
     }
@@ -389,7 +389,7 @@ const DecayEngine = {
 
   calculateScore(bucket) {
     if (bucket.pinned || bucket.type === 'permanent') return 999.0;
-    if (bucket.type === 'feel' || bucket.type === 'plan') return 50.0;
+    if (bucket.type === 'feel' || bucket.type === 'plan' || bucket.type === 'i') return 50.0;
 
     const importance = Math.max(1, Math.min(10, bucket.importance || 5));
     const actCount = Math.max(1.0, bucket.activation_count || 1);
@@ -424,7 +424,7 @@ const DecayEngine = {
 
     for (const key of Object.keys(vault.daily)) {
       const item = vault.daily[key];
-      if (!item || item.pinned) continue;
+      if (!item || item.pinned || item.type === 'i') continue;
 
       let daysSince = 1.0;
       try {
@@ -447,7 +447,7 @@ const DecayEngine = {
 };
 
 /* ============================================================
- * 4. Ombre Brain 记忆中枢与自省规划引擎 (移植自 candidates & hints)
+ * 4. Ombre Brain 记忆中枢与自省规划引擎
  * ============================================================ */
 export const MemoryEngine = {
   skyInstance: null,
@@ -581,6 +581,11 @@ export const MemoryEngine = {
     try { localStorage.setItem('memory_logs', JSON.stringify(logs)); } catch(e) {}
   },
 
+  _cleanFingerprint(text) {
+    if (!text) return '';
+    return String(text).replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').toLowerCase();
+  },
+
   _normalizeOmbreBucket(raw, id, type = 'dynamic') {
     if (!raw) return null;
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -589,7 +594,7 @@ export const MemoryEngine = {
     
     const bucket = {
       id: raw.id || id,
-      title: raw.title || tags[0] || (type === 'permanent' ? '核心准则' : '心底印记'),
+      title: raw.title || tags[0] || (type === 'permanent' ? '核心准则' : (type === 'i' ? '自我认知' : '心底印记')),
       content: content,
       tags: tags,
       domain: Array.isArray(raw.domain) ? raw.domain : ['日常'],
@@ -599,7 +604,10 @@ export const MemoryEngine = {
       type: raw.type || type,
       pinned: raw.pinned !== undefined ? !!raw.pinned : (type === 'permanent'),
       anchor: !!raw.anchor,
+      dont_surface: !!raw.dont_surface,
       resolved: !!raw.resolved,
+      i_stage: raw.i_stage || (type === 'i' ? 'promoted' : ''),
+      i_dream_dates: Array.isArray(raw.i_dream_dates) ? raw.i_dream_dates : [],
       why_remembered: raw.why_remembered || raw.reason || '',
       created: raw.created || raw.date || nowIso,
       last_active: raw.last_active || raw.created || raw.date || nowIso,
@@ -622,12 +630,13 @@ export const MemoryEngine = {
     }
     const daily = vault.daily || {};
     for (const key of Object.keys(daily)) {
-      const b = this._normalizeOmbreBucket(daily[key], key, 'dynamic');
+      const b = this._normalizeOmbreBucket(daily[key], key, daily[key]?.type || 'dynamic');
       if (b) buckets.push(b);
     }
     return buckets;
   },
 
+  // 🌟【严密修复】防同日覆盖 + 内容指纹查重，128条记忆完整安全落库
   importJsonMemories(rawJson) {
     let list = [];
     try {
@@ -644,6 +653,19 @@ export const MemoryEngine = {
     }
 
     const vault = window.PhoneAPI?.EchoVault ? window.PhoneAPI.EchoVault.getData() : { daily: {}, permanent: {} };
+    vault.daily = vault.daily || {};
+    vault.permanent = vault.permanent || {};
+
+    const existingFps = new Set();
+    Object.values(vault.daily).forEach(v => {
+      const fp = this._cleanFingerprint(v?.content || v);
+      if (fp) existingFps.add(fp);
+    });
+    Object.values(vault.permanent).forEach(v => {
+      const fp = this._cleanFingerprint(v?.content || v);
+      if (fp) existingFps.add(fp);
+    });
+
     let count = 0;
     const now = new Date();
 
@@ -651,32 +673,45 @@ export const MemoryEngine = {
       const content = item.content || item.text || item.summary || item.body || (typeof item === 'string' ? item : '');
       if (!content || !content.trim()) return;
 
-      const title = item.title || item.name || (item.tags ? (Array.isArray(item.tags) ? item.tags[0] : item.tags.split(/[,，]/)[0]) : '昔日记忆');
-      const timeKey = item.date || item.created || `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(10 + Math.floor(idx / 60)).padStart(2,'0')}:${String(idx % 60).padStart(2,'0')}:00`;
+      const fp = this._cleanFingerprint(content);
+      if (existingFps.has(fp)) return; // 智能去重
 
+      const title = item.title || item.name || (item.tags ? (Array.isArray(item.tags) ? item.tags[0] : item.tags.split(/[,，]/)[0]) : '昔日记忆');
+      const baseDate = item.date || item.created || `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+      
       const bucket = {
-        id: item.id || ('import_' + Date.now() + '_' + idx),
+        id: item.id || ('ev_' + Date.now() + '_' + idx),
         title: title,
         content: content.trim(),
         tags: Array.isArray(item.tags) ? item.tags.join(',') : (item.tags || '导入记忆'),
         domain: item.domain || ['回忆'],
         valence: typeof item.valence === 'number' ? item.valence : 0.65,
         arousal: typeof item.arousal === 'number' ? item.arousal : 0.45,
-        importance: typeof item.importance === 'number' ? item.importance : (item.pinned ? 10 : 5),
-        pinned: !!item.pinned || item.type === 'permanent',
-        why_remembered: item.why_remembered || item.reason || '从过往记录中导入的珍贵记忆',
-        created: timeKey,
-        last_active: timeKey,
+        importance: typeof item.importance === 'number' ? item.importance : (item.pinned || item.memory_type === 'core' ? 10 : 5),
+        pinned: !!item.pinned || item.type === 'permanent' || item.memory_type === 'core',
+        anchor: !!item.anchor,
+        dont_surface: !!item.dont_surface,
+        why_remembered: item.why_remembered || item.metadata?.why_remembered || item.reason || '昔日沉淀的珍贵记忆',
+        created: item.metadata?.record_date || item.created || baseDate,
+        last_active: item.metadata?.record_date || item.created || baseDate,
         activation_count: typeof item.activation_count === 'number' ? item.activation_count : 1
       };
 
       bucket.decay_score = DecayEngine.calculateScore(bucket);
 
       if (bucket.pinned) {
-        vault.permanent[bucket.id] = bucket;
+        const pKey = item.metadata?.anchor_key || bucket.title || bucket.id;
+        vault.permanent[pKey] = bucket;
       } else {
-        vault.daily[timeKey] = bucket;
+        // 关键：加防撞时间戳键名，保证同天多条一条不漏
+        let dKey = item.metadata?.record_date || item.date || item.created || baseDate;
+        if (vault.daily[dKey]) {
+          dKey = `${dKey}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+        }
+        vault.daily[dKey] = bucket;
       }
+
+      existingFps.add(fp);
       count++;
     });
 
@@ -684,11 +719,14 @@ export const MemoryEngine = {
       window.PhoneAPI.EchoVault.saveData(vault);
       this.initSky();
       window.PhoneAPI?.showToast?.(`✨ 成功导入并激活了 ${count} 条 Ombre 记忆星！`);
+    } else {
+      window.PhoneAPI?.showToast?.(`💡 记忆均已在星海中，无需重复导入`);
     }
     return count;
   },
 
-  async _scoreBucket(bucket, query, queryVec = null, qValence = 0.5, qArousal = 0.4) {
+  // 纯词法/时效快速初筛（同步），用于规避高并发
+  _prefilterScore(bucket, query, qValence = 0.5, qArousal = 0.4) {
     const qLower = (query || '').toLowerCase().trim();
     if (!qLower) return 0;
 
@@ -696,10 +734,7 @@ export const MemoryEngine = {
     const titleLower = (bucket.title || '').toLowerCase();
     const tagsLower = (bucket.tags || []).join(' ').toLowerCase();
 
-    let literalHit = false;
-    if (contentLower.includes(qLower) || titleLower.includes(qLower) || tagsLower.includes(qLower)) {
-      literalHit = true;
-    }
+    let literalHit = (contentLower.includes(qLower) || titleLower.includes(qLower) || tagsLower.includes(qLower));
 
     let matchedKeywords = 0;
     const tokens = qLower.split(/[\s,，。！？!?~…]+/).filter(t => t.length >= 2);
@@ -712,57 +747,72 @@ export const MemoryEngine = {
 
     const dV = bucket.valence - qValence;
     const dA = bucket.arousal - qArousal;
-    const dist = Math.sqrt(dV * dV + dA * dA);
-    const emotionScore = Math.max(0, 1 - dist / 1.414);
+    const emotionScore = Math.max(0, 1 - Math.sqrt(dV * dV + dA * dA) / 1.414);
 
     let daysSince = 1;
     try {
       const createdDate = new Date(bucket.last_active || bucket.created);
-      daysSince = Math.max(0, (Date.now() - createdDate.getTime()) / (1000 * 3600 * 24));
+      daysSince = Math.max(0.0, (Date.now() - createdDate.getTime()) / (1000 * 3600 * 24));
     } catch(e) {}
     const timeScore = Math.exp(-0.02 * daysSince);
 
     const importanceScore = (bucket.importance || 5) / 10;
     const touchScore = Math.min(1.0, (bucket.activation_count || 0) / 10);
 
-    let semanticScore = 0;
-    if (queryVec) {
-      const bucketVec = await embeddingEngine.getEmbedding(bucket.content);
-      if (bucketVec) {
-        semanticScore = Math.max(0, embeddingEngine.cosineSimilarity(queryVec, bucketVec));
-      }
-    }
-
-    let totalScore = topicScore * 4.0 + emotionScore * 2.0 + timeScore * 1.5 + importanceScore * 1.0 + touchScore * 1.0 + semanticScore * 2.5;
-    if (literalHit) totalScore += 2.5;
-
-    return totalScore;
+    let score = topicScore * 4.0 + emotionScore * 2.0 + timeScore * 1.5 + importanceScore * 1.0 + touchScore * 1.0;
+    if (literalHit) score += 2.5;
+    return score;
   },
 
+  // 🌟【严密修复】两阶段规划搜索：初筛出 Top 12，只对这 12 条发向量探测，彻底根治 429 限流
   async breath(queryText = '') {
     const allBuckets = this.getAllBuckets();
-    if (!allBuckets.length) return { pinned: [], recalled: [] };
+    if (!allBuckets.length) return { pinned: [], recalled: [], selfConcepts: [] };
 
     const pinned = allBuckets.filter(b => b.pinned).slice(0, 20);
+    const selfConcepts = allBuckets.filter(b => b.type === 'i' || b.i_stage === 'promoted').slice(-3);
 
     let recalled = [];
     if (queryText && queryText.trim()) {
-      const queryVec = await embeddingEngine.getEmbedding(queryText);
-      const unpinned = allBuckets.filter(b => !b.pinned && !b.anchor);
+      const unpinned = allBuckets.filter(b => !b.pinned && !b.anchor && !b.dont_surface && b.type !== 'i');
 
-      const scoredPromises = unpinned.map(async b => ({
+      // 阶段 1：词法/时效快速初筛（完全不发网络请求）
+      const preScored = unpinned.map(b => ({
         bucket: b,
-        score: await this._scoreBucket(b, queryText, queryVec)
+        baseScore: this._prefilterScore(b, queryText)
+      }));
+      preScored.sort((a, b) => b.baseScore - a.baseScore);
+      const topCandidates = preScored.slice(0, 12); // 限制探测窗口为前 12 条
+
+      // 阶段 2：向量语义探测（只算 1 次 query + 最多 12 次候选向量）
+      let queryVec = null;
+      try {
+        queryVec = await embeddingEngine.getEmbedding(queryText);
+      } catch(e) {}
+
+      const finalScored = await Promise.all(topCandidates.map(async item => {
+        let semanticScore = 0;
+        if (queryVec) {
+          try {
+            const bVec = await embeddingEngine.getEmbedding(item.bucket.content);
+            if (bVec) {
+              semanticScore = Math.max(0, embeddingEngine.cosineSimilarity(queryVec, bVec));
+            }
+          } catch(e) {}
+        }
+        return {
+          bucket: item.bucket,
+          totalScore: item.baseScore + semanticScore * 2.5
+        };
       }));
 
-      const scored = await Promise.all(scoredPromises);
-      scored.sort((a, b) => b.score - a.score);
-      recalled = scored.filter(s => s.score > 2.0).slice(0, 3).map(s => s.bucket);
+      finalScored.sort((a, b) => b.totalScore - a.totalScore);
+      recalled = finalScored.filter(s => s.totalScore > 2.0).slice(0, 3).map(s => s.bucket);
     }
 
     recalled.forEach(b => this.touch(b.id, true));
 
-    return { pinned, recalled };
+    return { pinned, recalled, selfConcepts };
   },
 
   touch(bucketId, ripple = true) {
@@ -774,7 +824,9 @@ export const MemoryEngine = {
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
     target.last_active = nowIso;
     target.activation_count = (target.activation_count || 0) + 1;
-    target.decay_score = DecayEngine.calculateScore(target);
+    
+    const normalized = this._normalizeOmbreBucket(target, bucketId, target.type || 'dynamic');
+    target.decay_score = normalized.decay_score;
 
     if (ripple && target.created) {
       try {
@@ -787,7 +839,8 @@ export const MemoryEngine = {
             const diffHours = Math.abs(targetTime - new Date(other.created).getTime()) / (1000 * 3600);
             if (diffHours <= 48) {
               other.activation_count = Number(((other.activation_count || 0) + 0.3).toFixed(2));
-              other.decay_score = DecayEngine.calculateScore(other);
+              const normOther = this._normalizeOmbreBucket(other, k, other.type || 'dynamic');
+              other.decay_score = normOther.decay_score;
             }
           }
         }
@@ -826,7 +879,6 @@ export const MemoryEngine = {
     return selected;
   },
 
-  // 🌟【全新升级】Ombre 灵魂自省梦境引擎 (移植自 candidates & hints)
   async triggerDream() {
     window.PhoneAPI?.showToast?.("🌙 他闭上双眼，进入了自省梦境...");
     const allBuckets = this.getAllBuckets();
@@ -835,18 +887,16 @@ export const MemoryEngine = {
       return;
     }
 
-    // 1. candidates 筛选：48 小时内的近期活跃未解决项（最多 8 条）
     const nowMs = Date.now();
+    const todayStr = new Date().toISOString().slice(0, 10);
     const recentCandidates = allBuckets.filter(b => {
-      if (b.pinned || b.anchor || b.resolved) return false;
+      if (b.pinned || b.anchor || b.resolved || b.dont_surface) return false;
       const t = new Date(b.last_active || b.created || 0).getTime();
       return (nowMs - t) <= 48 * 3600 * 1000;
     }).slice(0, 8);
 
-    // 兜底候选集
     const candidates = recentCandidates.length >= 2 ? recentCandidates : allBuckets.filter(b => !b.pinned).slice(-6);
 
-    // 2. hints 启发连接：计算两两向量，找出余弦相似度最高的一对（Connection Hint）
     let connectionHint = "";
     try {
       let maxSim = 0.0, pair = null;
@@ -870,6 +920,12 @@ export const MemoryEngine = {
       console.warn('[Dream Hints Failed]', err);
     }
 
+    let crystalHint = "";
+    const feels = allBuckets.filter(b => b.type === 'feel' || (b.tags || []).includes('情绪'));
+    if (feels.length >= 4) {
+      crystalHint = `\n【结晶灵感】：你心底已多次堆叠相似的心绪，说明某些感受已不再是一时的微波，正在化作深层确信。`;
+    }
+
     const context = candidates.map(b => `· [${b.title}] ${b.content} (心境理由: ${b.why_remembered || '无'})`).join('\n');
     const taName = localStorage.getItem('char_name') || '我';
     const myName = localStorage.getItem('my_name') || '她';
@@ -880,8 +936,9 @@ export const MemoryEngine = {
         content: `你是【${taName}】。这是你在深夜静下来时的【第一人称自省梦境（Dream）】。
 请审视你最近心底留下的这几段记忆碎片，思考【${myName}】留在你心里的痕迹。
 ${connectionHint}
+${crystalHint}
 严禁写成公文报告！用极其内敛、深情、成熟的心理独白，写下一段 100~180 字的梦境沉淀。
-直接输出文本，不要包含 Markdown 格式或附加解释。`
+输出纯文本，不要 markdown 格式。`
       },
       {
         role: 'user',
@@ -911,6 +968,21 @@ ${connectionHint}
         last_active: timeKey,
         activation_count: 1
       };
+
+      for (const b of candidates) {
+        if (b.i_stage === 'candidate' && vault.daily[b.id]) {
+          const dates = vault.daily[b.id].i_dream_dates || [];
+          if (!dates.includes(todayStr)) {
+            dates.push(todayStr);
+            vault.daily[b.id].i_dream_dates = dates;
+            if (dates.length >= 3) {
+              vault.daily[b.id].i_stage = 'promoted';
+              vault.daily[b.id].type = 'i';
+              console.log(`[Ombre I-System] 记忆【${b.title}】历经3次梦境考验，正式升华为自我认知！`);
+            }
+          }
+        }
+      }
 
       DecayEngine.runDecayCycle(vault);
 

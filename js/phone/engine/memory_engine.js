@@ -93,14 +93,14 @@ const Q = { hiNeg: [218, 161, 124], hiPos: [233.68, 213.92, 179.05], loNeg: [190
 const BLUE = [200, 214, 251];
 const R5 = 10, STEP = 0.7;
 function impRadius(i) { return R5 * Math.pow(STEP, 5 - Math.max(1, Math.min(5, i))); }
-const SIZE = { core: R5 * 2.2, baseline: R5 * 1.05, wiki: impRadius(4) };
+const SIZE = { core: R5 * 2, baseline: R5 * 1.05, wiki: impRadius(4) };
 
 function emotionColor(v, a) {
   const vv = Number.isFinite(+v) ? +v : 0; const aa = Number.isFinite(+a) ? +a : 0;
   if (aa >= 0.5) return (vv >= 0 ? Q.hiPos : Q.hiNeg).slice();
   return (vv >= 0 ? Q.loPos : Q.loNeg).slice();
 }
-function nodeColor(n) { return n.kind === "core" ? [180, 215, 255] : (n.kind === "event" ? emotionColor(n.valence, n.arousal) : BLUE.slice()); }
+function nodeColor(n) { return n.kind === "core" ? [180, 205, 255] : (n.kind === "event" ? emotionColor(n.valence, n.arousal) : BLUE.slice()); }
 function nodeRadius(n) { return n.kind === "core" ? SIZE.core : n.kind === "baseline" ? SIZE.baseline : n.kind === "wiki" ? SIZE.wiki : impRadius(n.importance); }
 function hash(str, seed) {
   let h = 2166136261 ^ (seed || 0);
@@ -108,19 +108,6 @@ function hash(str, seed) {
   return (h >>> 0) % 1e5 / 1e5;
 }
 
-// 移动端安全时间戳解析函数（避免 Safari / WebKit 产生 NaN）
-function parseSafeTimestamp(dateStr) {
-  if (!dateStr) return 0;
-  if (typeof dateStr === 'number') return dateStr;
-  const s = String(dateStr).trim().replace(' ', 'T');
-  const t = Date.parse(s);
-  if (!isNaN(t)) return t;
-  const m = s.match(/^(\d{4})[-/]?(\d{2})[-/]?(\d{2})/);
-  if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}`).getTime();
-  return 0;
-}
-
-// Memory Sky 星座拓扑动力学布局
 function layout(nodes, links, softlinks) {
   const idx = Object.create(null);
   nodes.forEach((n, i) => {
@@ -129,17 +116,14 @@ function layout(nodes, links, softlinks) {
     n.x = rr * Math.sin(phi) * Math.cos(th); n.y = rr * Math.cos(phi); n.z = rr * Math.sin(phi) * Math.sin(th) * 0.6;
     n.pinned = n.kind === "core"; if (n.pinned) { n.x = n.y = n.z = 0; }
   });
-
   const edges = [];
-  (links || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.06, 75]); });
-  (softlinks || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.02, 105]); });
-
+  (links || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.05, 80]); });
+  (softlinks || []).forEach(([a, b]) => { if (idx[a] != null && idx[b] != null) edges.push([idx[a], idx[b], 0.018, 110]); });
   const N = nodes.length, REP = 1600, CENTER = 3e-4;
   const space = nodes.map(n => n.pinned ? 1 : 0.6 + 1.8 * Math.pow(hash(n.id, 73), 1.6));
   const pull = nodes.map(n => 0.2 + 0.4 * hash(n.id, 79));
   const radii = nodes.map(n => n.kind === "core" ? SIZE.core : impRadius(n.importance || 3));
   const fx = new Float64Array(N), fy = new Float64Array(N), fz = new Float64Array(N);
-
   for (let it = 0; it < 220; it++) {
     fx.fill(0); fy.fill(0); fz.fill(0);
     for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
@@ -186,7 +170,7 @@ function haloTexture(kind) {
 }
 
 /* ============================================================
- * 2. 3D 渲染器：集成 Memory Sky 星座连线与脉冲渲染管线
+ * 2. 3D 渲染器：集成 Memory Sky 星座连接线与高亮互动
  * ============================================================ */
 function createRenderer(container, opts) {
   opts = opts || {};
@@ -213,11 +197,11 @@ function createRenderer(container, opts) {
   const mouse = new T.Vector2();
   let nodes = [], links = [], softlinks = [], sprites = [], raf = 0, alive = true, t0 = null, _tAcc = 0, _rawLast = 0;
   
-  // 🌟 Memory Sky 星座连线专属网格与索引
+  // 🌟 Memory Sky 新增：星座骨架连线对象
   let linksLineMesh = null;
   let softlinksLineMesh = null;
   let activeFocusId = null;
-  const spriteMap = new Map();
+  let spriteMap = new Map();
 
   function clear() {
     sprites.forEach(s => { scene.remove(s.body); scene.remove(s.glow); });
@@ -227,12 +211,12 @@ function createRenderer(container, opts) {
     if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh.geometry.dispose(); softlinksLineMesh = null; }
   }
 
-  // 🌟 构建 Memory Sky 双层星座线（强连接实线 + 弱连接丝线）
+  // 构建 Memory Sky 双层星座线网格
   function buildConstellationLines() {
-    if (linksLineMesh) { scene.remove(linksLineMesh); linksLineMesh.geometry.dispose(); linksLineMesh = null; }
-    if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh.geometry.dispose(); softlinksLineMesh = null; }
+    if (linksLineMesh) { scene.remove(linksLineMesh); linksLineMesh = null; }
+    if (softlinksLineMesh) { scene.remove(softlinksLineMesh); softlinksLineMesh = null; }
 
-    // 1. 强连接实线 (Links - 星座骨架)
+    // 1. 强连接实线 (Constellation Links)
     if (links && links.length > 0) {
       const positions = [];
       const colors = [];
@@ -242,7 +226,7 @@ function createRenderer(container, opts) {
         if (sA && sB) {
           positions.push(sA.body.position.x, sA.body.position.y, sA.body.position.z);
           positions.push(sB.body.position.x, sB.body.position.y, sB.body.position.z);
-          colors.push(0.65, 0.82, 1.0, 0.75, 0.88, 1.0); // 明亮纯澈天青色
+          colors.push(0.55, 0.75, 1.0, 0.7, 0.85, 1.0); // 纯澈星蓝
         }
       });
       if (positions.length > 0) {
@@ -252,10 +236,9 @@ function createRenderer(container, opts) {
         const mat = new T.LineBasicMaterial({
           vertexColors: true,
           transparent: true,
-          opacity: 0.55, // 手机端高对比度可见
+          opacity: 0.38,
           blending: T.AdditiveBlending,
-          depthWrite: false,
-          depthTest: false
+          depthWrite: false
         });
         linksLineMesh = new T.LineSegments(geom, mat);
         linksLineMesh.renderOrder = 0;
@@ -263,7 +246,7 @@ function createRenderer(container, opts) {
       }
     }
 
-    // 2. 弱连接引力线 (Softlinks - 潜意识丝线)
+    // 2. 弱连接引力线 (Softlinks)
     if (softlinks && softlinks.length > 0) {
       const sPositions = [];
       softlinks.forEach(([aId, bId]) => {
@@ -278,12 +261,11 @@ function createRenderer(container, opts) {
         const geom = new T.BufferGeometry();
         geom.setAttribute('position', new T.Float32BufferAttribute(sPositions, 3));
         const mat = new T.LineBasicMaterial({
-          color: 0x93c5fd,
+          color: 0x8b5cf6,
           transparent: true,
-          opacity: 0.18,
+          opacity: 0.12, // 默认极弱，选中时高亮
           blending: T.AdditiveBlending,
-          depthWrite: false,
-          depthTest: false
+          depthWrite: false
         });
         softlinksLineMesh = new T.LineSegments(geom, mat);
         softlinksLineMesh.renderOrder = 0;
@@ -310,14 +292,14 @@ function createRenderer(container, opts) {
       spriteMap.set(n.id, sObj);
     });
 
-    // 绘制星座连线
     buildConstellationLines();
   }
 
-  // 🌟 Memory Sky：点亮选中的星座骨架与关联星体
+  // 🌟 Memory Sky：点亮星座与关联星体
   function highlightConstellation(selectedId) {
     activeFocusId = selectedId;
     if (!selectedId) {
+      // 恢复全体可见度
       sprites.forEach(s => {
         const isCore = s.n.kind === "core";
         const baseAlpha = isCore ? 0.9 : Math.min(1.0, Math.max(0.2, (s.n.decay_score || 1.0) / 2.0));
@@ -325,11 +307,12 @@ function createRenderer(container, opts) {
         s.glow.material.opacity = 0.55 * baseAlpha;
         s.body.scale.setScalar(s.r * (isCore ? 3.0 : 2.05));
       });
-      if (linksLineMesh) linksLineMesh.material.opacity = 0.55;
-      if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.18;
+      if (linksLineMesh) linksLineMesh.material.opacity = 0.38;
+      if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.12;
       return;
     }
 
+    // 收集所有关联的一阶节点 ID
     const neighbors = new Set([selectedId]);
     links.forEach(([a, b]) => {
       if (a === selectedId) neighbors.add(b);
@@ -340,26 +323,27 @@ function createRenderer(container, opts) {
       if (b === selectedId) neighbors.add(a);
     });
 
+    // 调整星体对比明暗
     sprites.forEach(s => {
       const isSelected = s.n.id === selectedId;
       const isNeighbor = neighbors.has(s.n.id);
       if (isSelected) {
         s.body.material.opacity = 1.0;
-        s.glow.material.opacity = 1.0;
+        s.glow.material.opacity = 0.95;
         s.body.scale.setScalar(s.r * 2.8);
       } else if (isNeighbor) {
-        s.body.material.opacity = 0.9;
-        s.glow.material.opacity = 0.75;
-        s.body.scale.setScalar(s.r * 2.3);
+        s.body.material.opacity = 0.85;
+        s.glow.material.opacity = 0.7;
+        s.body.scale.setScalar(s.r * 2.2);
       } else {
-        s.body.material.opacity = 0.12; // 无关星体景深虚化
-        s.glow.material.opacity = 0.04;
-        s.body.scale.setScalar(s.r * 1.4);
+        s.body.material.opacity = 0.12; // 无关星体景深淡化
+        s.glow.material.opacity = 0.05;
+        s.body.scale.setScalar(s.r * 1.5);
       }
     });
 
-    if (linksLineMesh) linksLineMesh.material.opacity = 0.85;
-    if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.55;
+    if (linksLineMesh) linksLineMesh.material.opacity = 0.75;
+    if (softlinksLineMesh) softlinksLineMesh.material.opacity = 0.45;
   }
 
   function animate(ts) {
@@ -382,6 +366,7 @@ function createRenderer(container, opts) {
       const gs = s.r * 2.5;
       s.glow.scale.set(gs, gs, 1);
 
+      // 非高亮锁定状态下维持微光呼吸
       if (!activeFocusId) {
         const baseAlpha = isCore ? 0.9 : Math.min(1.0, Math.max(0.2, (s.n.decay_score || 1.0) / 2.0));
         s.glow.material.opacity = (0.55 + 0.25 * Math.sin(t * 1.5 + s.ph)) * baseAlpha;
@@ -389,7 +374,7 @@ function createRenderer(container, opts) {
       }
     });
 
-    // 随星体浮动动态更新星座连线端点
+    // 动态同步更新星座线端点位置（随星体呼吸轻盈起伏）
     if (linksLineMesh && linksLineMesh.geometry) {
       const posAttr = linksLineMesh.geometry.attributes.position;
       let ptr = 0;
@@ -876,12 +861,12 @@ export const MemoryEngine = {
     return count;
   },
 
-  // 🌟【核心修复：Memory Sky 确定性星座图谱构建器】
+  // 🌟【重点：Memory Sky 星座拓扑自动构建器】
   _buildSkyData() {
     const buckets = this.getAllBuckets();
     const nodes = [];
     
-    // 1. 原初恒星核
+    // 原初核心锚点
     nodes.push({
       id: 'core_center',
       title: '原初恒星核',
@@ -909,12 +894,13 @@ export const MemoryEngine = {
       });
     });
 
-    const links = [];
-    const softlinks = [];
-    const degree = new Map();
+    // 拓扑连线推导
+    const links = [];     // 强连接：实线星座骨架
+    const softlinks = []; // 弱连接：潜意识引力细线
+    const degree = new Map(); // 控制单点度数 <= 3，保持疏密有致的星座美感
 
     const addLink = (a, b, isStrong = true) => {
-      if (!a || !b || a === b) return;
+      if (a === b) return;
       const degA = degree.get(a) || 0;
       const degB = degree.get(b) || 0;
       if (isStrong) {
@@ -930,51 +916,38 @@ export const MemoryEngine = {
       }
     };
 
-    // 规则 A: 时间叙事线（兼容所有移动端日期的安全连续串联）
+    // 规则 1：48小时时间叙事因果链（日常记忆按时间前驱相连）
     const timeSorted = buckets
-      .filter(b => !b.pinned)
-      .map(b => ({ id: b.id, time: parseSafeTimestamp(b.created || b.last_active), valence: b.valence || 0.6, tags: b.tags || [] }))
-      .sort((a, b) => a.time - b.time);
+      .filter(b => !b.pinned && b.created)
+      .sort((a, b) => new Date(a.created).getTime() - new Date(b.created).getTime());
 
     for (let i = 0; i < timeSorted.length - 1; i++) {
       const cur = timeSorted[i];
       const next = timeSorted[i + 1];
-      const dtHours = Math.abs(next.time - cur.time) / (1000 * 3600);
-
-      // 48 小时内的连续事件建立硬星座骨架
+      const dtHours = Math.abs(new Date(next.created).getTime() - new Date(cur.created).getTime()) / (1000 * 3600);
       if (dtHours <= 48 && dtHours > 0) {
-        addLink(cur.id, next.id, true);
-      } else if (i % 2 === 0) {
-        // 保证即使相隔较远，也产生自然的分组弱引力连线
-        addLink(cur.id, next.id, false);
+        const dValence = Math.abs((cur.valence || 0.5) - (next.valence || 0.5));
+        if (dValence < 0.35) {
+          addLink(cur.id, next.id, true);
+        } else {
+          addLink(cur.id, next.id, false);
+        }
       }
     }
 
-    // 规则 B: 核心恒星核与前 5 条核心记忆的放射线
-    const coreMemories = buckets.filter(b => b.pinned).slice(0, 5);
-    coreMemories.forEach(c => {
-      addLink('core_center', c.id, true);
-    });
-
-    // 规则 C: 标签语义共鸣连线 (相同标签记忆自动形成星座星团)
-    const tagMap = new Map();
-    buckets.forEach(b => {
-      const tagList = Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，\s]+/);
-      tagList.filter(t => t && t.length > 1).forEach(t => {
-        if (!tagMap.has(t)) tagMap.set(t, []);
-        tagMap.get(t).push(b.id);
-      });
-    });
-
-    tagMap.forEach((ids) => {
-      if (ids.length >= 2) {
-        for (let i = 0; i < Math.min(ids.length - 1, 3); i++) {
-          addLink(ids[i], ids[i + 1], true);
+    // 规则 2：核心记忆与日常强相关锚定
+    const coreList = buckets.filter(b => b.pinned);
+    for (const d of timeSorted) {
+      if ((d.importance || 5) >= 7) {
+        for (const c of coreList) {
+          const coreKey = (c.title || c.content).slice(0, 4);
+          if (coreKey && d.content.includes(coreKey)) {
+            addLink(c.id, d.id, true);
+          }
         }
       }
-    });
+    }
 
-    console.log(`[Memory Sky] 星座拓扑演算完毕: 恒星 ${nodes.length} 颗, 星座硬链 ${links.length} 条, 潜意识丝线 ${softlinks.length} 条`);
     return { nodes, links, softlinks };
   },
 
@@ -988,7 +961,7 @@ export const MemoryEngine = {
       window.PhoneAPI.EchoVault.saveData(v);
     }
 
-    // 重新计算并生成完整的 Memory Sky 星座图谱
+    // 生成 Memory Sky 星座图谱
     const skyData = this._buildSkyData();
     if (this.skyInstance) {
       this.skyInstance.destroy();
@@ -1014,6 +987,7 @@ export const MemoryEngine = {
     }
   },
 
+  // 纯词法快速初筛
   _prefilterScore(bucket, query, qValence = 0.5, qArousal = 0.4) {
     const qLower = (query || '').toLowerCase().trim();
     if (!qLower) return 0;
@@ -1052,6 +1026,7 @@ export const MemoryEngine = {
     return score;
   },
 
+  // Ombre 两阶段呼吸唤醒
   async breath(queryText = '') {
     const allBuckets = this.getAllBuckets();
     if (!allBuckets.length) return { pinned: [], recalled: [], selfConcepts: [] };
@@ -1173,6 +1148,7 @@ export const MemoryEngine = {
     }
 
     const nowMs = Date.now();
+    const todayStr = new Date().toISOString().slice(0, 10);
     const recentCandidates = allBuckets.filter(b => {
       if (b.pinned || b.anchor || b.resolved || b.dont_surface) return false;
       const t = new Date(b.last_active || b.created || 0).getTime();
